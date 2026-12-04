@@ -161,7 +161,7 @@ try
       @test browsing(v) == true
       ui_node = K.describe(v)
       @test ui_node !== nothing
-      @test haskey(v.parts, (:card, :ribbon))
+      @test haskey(v.parts, (:card, :ribbon_left)) && haskey(v.parts, (:card, :ribbon_right))
       @test haskey(v.parts, (:card, :browser))
       @test haskey(v.parts, (:card, :views))
 

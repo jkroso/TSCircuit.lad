@@ -687,7 +687,7 @@ panel_insets(v::CircuitView) = begin
   box = rect(v)
   box === nothing && return (0.0, 0.0, 0.0, 0.0)
   gap = pxf(panel_gap(v))
-  r = card_rect(v, :ribbon)
+  r = something(card_rect(v, :ribbon), card_rect(v, :ribbon_left), card_rect(v, :ribbon_right), Some(nothing))
   top = r === nothing ? 0.0 : pxf(r.top + r.height - box.top) + gap
   r = card_rect(v, :views)
   bottom = r === nothing ? 0.0 : pxf(box.top + box.height - r.top) + gap
@@ -835,11 +835,11 @@ file_part(v::CircuitView, room, ground) = begin
   something(crumb, Box())
 end
 
-grip!(v::CircuitView) = begin
-  g = part!(Grip, v, :grip)
-  r = rect(g)
+"A flexible transparent window-drag spacer between split header cards."
+drag_spacer!(v::CircuitView, key) = begin
+  g = part!(Grip, v, key)
   g.drags = crumb_editor(v) !== nothing
-  g.inside = file_part(v, r === nothing ? 10_000px : max(r.width - 12px, 0px), panel_colour())
+  g.inside = Box()
   g
 end
 
@@ -869,6 +869,20 @@ top_buttons(v::CircuitView) = begin
   out
 end
 
+"The centered floating pill for the file breadcrumb, sized to its content."
+crumb_card(v::CircuitView, over, side) = begin
+  e = crumb_editor(v)
+  e === nothing && return Box()
+  box = rect(v)
+  max_w = box === nothing ? 420px : max(px(pxf(box.width) * 0.42), 180px)
+  crumb = ask_ladder(L -> L.page_crumb(e, max_w, panel_colour()), nothing)
+  crumb === nothing && return Box()
+  card!(v, :ribbon_mid) do
+    Row(height(RIBBON_ROW + 2 * over), padding(side + 6px, over), Alignment.Center,
+        panel_look(panel_round(v))..., crumb)
+  end
+end
+
 ribbon(v::CircuitView) = begin
   wide_bar(v) || return card!(v, :ribbon) do
     Row(height(38px), panel_look(panel_round(v))..., padding(5px, 0px), child_gap=2px, Alignment.Center,
@@ -878,15 +892,27 @@ ribbon(v::CircuitView) = begin
   line = button_line(v)
   side = tab_room(v)
   over = line === nothing ? (side == 3px ? 2px : 6px) : max(line - panel_gap(v) - 1px - RIBBON_ROW / 2, 0px)
-  top = Row(width(grow=GROW), padding(0px, side, 0px, side), child_gap=2px, Alignment.Center,
-    (corner > 0px ? (Box(width(corner), height(RIBBON_ROW)),) : ())...,
-    tools(v)...,
-    grip!(v),
-    top_buttons(v)...)
-  card!(v, :ribbon) do
-    Column(width(grow=GROW), panel_look((corner_round(v, 1), corner_round(v, 2), panel_round(v), panel_round(v)))...,
-           padding(over, 0px), Alignment.Start, top)
+  pr = panel_round(v)
+
+  left_card = card!(v, :ribbon_left) do
+    Row(padding(side, over), child_gap=2px, Alignment.Center,
+        panel_look((corner_round(v, 1), pr, pr, pr))...,
+      (corner > 0px ? (Box(width(corner), height(RIBBON_ROW)),) : ())...,
+      tools(v)...)
   end
+
+  right_card = card!(v, :ribbon_right) do
+    Row(padding(side, over), child_gap=2px, Alignment.Center,
+        panel_look((pr, corner_round(v, 2), pr, pr))...,
+      top_buttons(v)...)
+  end
+
+  Row(width(grow=GROW), Alignment.Center,
+    left_card,
+    drag_spacer!(v, :grip_left),
+    crumb_card(v, over, side),
+    drag_spacer!(v, :grip_right),
+    right_card)
 end
 
 said_bar(v::CircuitView, key, words; warn=false, buttons=()) = begin
