@@ -492,7 +492,8 @@ target_ma = 10mA
     dir = mktempdir()
     try
       md_path = joinpath(dir, "led_bar.md")
-      cp(joinpath(TSCIRCUIT_DIR, "examples", "led_bar.md"), md_path)
+      # The example as committed, and not as someone has it open now
+      write(md_path, read(`git -C $TSCIRCUIT_DIR show HEAD:examples/led_bar.md`, String))
       e = K.build_editor(md_path)
       w = K.window!(e, size=(K.px(1400), K.px(1100)))
       D = drive(w, latest=true)
@@ -514,7 +515,7 @@ target_ma = 10mA
 
       # Each number is Julia code with its unit, not a number with a unit beside it
       pcb_x = v.parts[(:pfield, ((:component, "C1"), :pcb_x))]
-      @test pcb_x.value_text == "-5mm"
+      @test pcb_x.value_text == format_num(c1().pcb_x) * "mm"   # pcbX={-width / 2 + 4}, which only tscircuit works out
       rotate = v.parts[(:pfield, ((:component, "C1"), :rotation))]
       @test rotate.code_box !== nothing
       @test rotate.value_text == format_num(mod(c1().pcb_rotation, 360)) * "°"   # the number, as the file has no code for it
@@ -523,8 +524,13 @@ target_ma = 10mA
       D.click(rotate.code_box)
       D.key(Keys.a, Keys.cmd)
       D.typed("π/4*rad")
+      built = v.result_version
       D.key(Keys.enter)
       @test occursin("pcbRotation={45 /* π/4*rad = 45 */}", v.source)
+      # The field shows the new code at once, and not the old angle until tscircuit has built the circuit again
+      @test rotate.value_text == "π/4*rad"
+      @test parentmodule(typeof(rotate)).typed_text(rotate) == "π/4*rad"
+      @test v.result_version == built
       @test wait_for(() -> compiled() && c1().pcb_rotation ≈ 45; on_tick=tick)
       D.frames()
       @test rotate.value_text == "π/4*rad"

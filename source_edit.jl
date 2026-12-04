@@ -65,20 +65,29 @@ find_board_tag_span(source::AbstractString) = begin
   (start0, start0 + ncodeunits(m.match))
 end
 
+# A tag's place from the last build is right only while it holds one whole tag: an edit since then can make the tag
+# longer or shorter, and the place would cut it short or run on past it
+"""
+The place of the tag of `comp` in `src`: where the last build found it, while
+that's still one whole tag with its name, or else where its name is now
+"""
 resolve_component_span(src::String, comp::ComponentInfo) = begin
   if valid_utf8_span(src, comp.span_start, comp.span_end)
     tag = String(codeunits(src)[comp.span_start+1:comp.span_end])
-    if startswith(tag, "<") && occursin(comp.name, tag)
-      return (comp.span_start, comp.span_end)
+    m = match(r"^<[A-Za-z][A-Za-z0-9_-]*\b[^<>]*?/?>$", tag)
+    if m !== nothing
+      nm = match(r"\bname\s*=\s*(?:\"([^\"]+)\"|'([^']+)')", tag)
+      nm !== nothing && something(nm.captures[1], nm.captures[2]) == comp.name && return (comp.span_start, comp.span_end)
     end
   end
   find_component_tag_span(src, comp.name)
 end
 
+"The place of the `<board>` tag in `src`: where the last build found it, while that's still one whole tag, or else the first one"
 resolve_board_span(src::String, board::BoardInfo) = begin
   if valid_utf8_span(src, board.span_start, board.span_end)
     tag = String(codeunits(src)[board.span_start+1:board.span_end])
-    startswith(lowercase(tag), "<board") && return (board.span_start, board.span_end)
+    occursin(r"^<board\b[^<>]*?>$", tag) && return (board.span_start, board.span_end)
   end
   find_board_tag_span(src)
 end
@@ -193,15 +202,18 @@ rewrite_component_rotation(source::AbstractString, comp::ComponentInfo, deg::Rea
   rewrite_component_attrs(source, comp, [("pcbRotation", format_num(d), false)])
 end
 
-"Surgically rewrite the primary electrical value prop on `comp` (`resistance`, `capacitance`, `inductance`, or `value`)."
-rewrite_component_value(source::AbstractString, comp::ComponentInfo, val::AbstractString) = begin
+"The attribute that holds the primary electrical value of `comp`: `resistance`, `capacitance`, `inductance`, `color` or `value`"
+value_attr(comp::ComponentInfo) = begin
   ft = lowercase(comp.ftype)
-  attr = occursin("resistor", ft) ? "resistance" :
-         occursin("capacitor", ft) ? "capacitance" :
-         occursin("inductor", ft) ? "inductance" :
-         occursin("led", ft) ? "color" : "value"
-  rewrite_component_attrs(source, comp, [(attr, String(strip(val)), true)])
+  occursin("resistor", ft) ? "resistance" :
+  occursin("capacitor", ft) ? "capacitance" :
+  occursin("inductor", ft) ? "inductance" :
+  occursin("led", ft) ? "color" : "value"
 end
+
+"Surgically rewrite the primary electrical value prop on `comp` (`resistance`, `capacitance`, `inductance`, or `value`)."
+rewrite_component_value(source::AbstractString, comp::ComponentInfo, val::AbstractString) =
+  rewrite_component_attrs(source, comp, [(value_attr(comp), String(strip(val)), true)])
 
 "Surgically rewrite `layer` (`top` or `bottom`) on `comp` in `source`."
 rewrite_component_layer(source::AbstractString, comp::ComponentInfo, layer::AbstractString) = begin
@@ -334,4 +346,4 @@ export slugify_name, snap_coord, format_num, find_component_tag_span, find_board
        can_move_component, rewrite_component_pcb_pos, rewrite_component_sch_pos,
        rewrite_component_rotation, rewrite_component_value, rewrite_component_layer,
        delete_component, rewrite_board_size, rewrite_param_default, starter_circuit,
-       tag_attr_text, component_attr_text, board_attr_text, rewrite_component_attr, rewrite_board_attr
+       tag_attr_text, component_attr_text, board_attr_text, rewrite_component_attr, rewrite_board_attr, value_attr

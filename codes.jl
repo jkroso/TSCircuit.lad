@@ -13,14 +13,17 @@
 #     pcbRotation={45 /* π/4*rad = 45 */}
 #
 # The field shows the code again while the number is still the one in the
-# comment, and tscircuit still gets it. A number changed by hand shows as itself.
-# Code in the file is only read: only what's typed in a field runs.
+# comment. A number changed by hand shows as itself. Code in the file is only
+# read: only what's typed in a field runs.
 
 @use "github.com/jkroso/Units.jl" => Units
 @use "github.com/jkroso/Units.jl/Imperial" => Imperial
 @use "./source_edit" format_num
 
 const made = Ref{Any}(nothing)
+
+"Other words for a degree that a field takes, as `45deg`"
+const DEGREE_WORDS = (:deg, :degree, :degrees)
 
 """
 A module that has every unit of Units.jl, in which the code of a field runs, as
@@ -42,11 +45,16 @@ workspace() = begin
   m = Module(:CircuitFields)
   Core.eval(m, :(const CircuitUnits = $units))
   Core.eval(m, :(using .CircuitUnits))
+  # Units.jl writes a degree `°`, which is hard to type, and tscircuit writes it `deg`
+  for n in DEGREE_WORDS
+    Core.eval(m, :(const $n = $(getfield(Units, :°))))
+  end
   made[] = m
 end
 
 "What went wrong, in one line"
 why(err) = begin
+  err isa UndefVarError && return "Julia doesn't know `$(err.var)`"
   lines = split(sprint(showerror, err), '\n')
   # A parse error says what's wrong on its last line, under a picture of where it is
   i = findlast(l -> occursin("──", l), lines)
@@ -89,7 +97,8 @@ tscircuit, what it measures, and how many millimetres or degrees it is
 const UNITS = (("μm", "μm", :length, 0.001), ("mm", "mm", :length, 1.0), ("cm", "cm", :length, 10.0),
                ("m", "m", :length, 1000.0), ("km", "km", :length, 1e6), ("inch", "in", :length, 25.4),
                ("ft", "ft", :length, 304.8), ("yard", "yd", :length, 914.4), ("mile", "mi", :length, 1609344.0),
-               ("°", "deg", :angle, 1.0), ("rad", "rad", :angle, 180 / π))
+               ("°", "deg", :angle, 1.0), ("rad", "rad", :angle, 180 / π),
+               ((string(n), "deg", :angle, 1.0) for n in DEGREE_WORDS)...)
 
 "A number, then the name of a unit with nothing between them, like `-12.5mm`"
 const ONE_AMOUNT = r"^([+-]?\d+(?:\.\d+)?)([^\s\d.+-]\S*)$"
@@ -118,26 +127,34 @@ attr_for(code::AbstractString, want::Symbol, value::Real) = begin
 end
 attr_for(value::Real, want::Symbol) = "{$(file_number(value, want))}"
 
+"A number as a field shows it: an angle from 0 up to 360"
+shown_number(x::Real, want::Symbol) = format_num(want === :angle ? mod(x, 360) : x)
+
 """
 The code that a field shows for `raw`, the text of an attribute in the circuit's
-file (`{…}`, `"…"` or `'…'`), while tscircuit still gets `now` from it. Nothing
-when the attribute holds no code of a field, or has changed since.
+file (`{…}`, `"…"` or `'…'`). It's one amount in tscircuit's units as Julia
+writes it, or the code in a comment while the number before it is still the
+number in the comment, or else the number with `unit` after it. Nothing for an
+attribute that's other code, like `{-width / 2 + 4}`, which only tscircuit
+works out. The field reads the file, so it shows an edit before tscircuit has
+built the circuit again.
 """
-code_from_attr(raw, want::Symbol, now::Real) = begin
+code_from_attr(raw, want::Symbol, unit::AbstractString="") = begin
   raw === nothing && return nothing
-  near(x) = want === :angle ? (d = mod(x - now, 360); min(d, 360 - d) < 0.01) : abs(x - now) < 0.01
   s = strip(String(raw))
   if length(s) >= 2 && first(s) in ('"', '\'') && last(s) == first(s)
     m = match(ONE_AMOUNT, strip(s[nextind(s, 1):prevind(s, lastindex(s))]))
     m === nothing && return nothing
     i = findfirst(u -> u[2] == m.captures[2] && u[3] === want, UNITS)
-    i === nothing && return nothing
-    near(parse(Float64, m.captures[1]) * UNITS[i][4]) || return nothing
-    return m.captures[1] * UNITS[i][1]
+    return i === nothing ? nothing : m.captures[1] * UNITS[i][1]
   end
-  m = match(r"^\{\s*([+-]?\d+(?:\.\d+)?)\s*/\*\s*(.*)\s=\s([+-]?\d+(?:\.\d+)?)\s*\*/\s*\}$"s, s)
-  (m === nothing || m.captures[1] != m.captures[3] || !near(parse(Float64, m.captures[1]))) && return nothing
-  String(strip(m.captures[2]))
+  m = match(r"^\{\s*([+-]?\d+(?:\.\d+)?)\s*(?:/\*(.*)\*/)?\s*\}$"s, s)
+  m === nothing && return nothing
+  if m.captures[2] !== nothing
+    c = match(r"^\s*(.*)\s=\s([+-]?\d+(?:\.\d+)?)\s*$"s, m.captures[2])
+    c !== nothing && c.captures[2] == m.captures[1] && return String(strip(c.captures[1]))
+  end
+  shown_number(parse(Float64, m.captures[1]), want) * unit
 end
 
-export workspace, WANTS, amount, attr_for, code_from_attr
+export workspace, WANTS, amount, attr_for, code_from_attr, shown_number

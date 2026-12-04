@@ -95,10 +95,13 @@ end
   @test amount("π/4*rad", :angle) ≈ 45
   @test amount("90", :angle) == 90
   @test amount("45°", :length) isa String
+  @test amount("45deg", :angle) == amount("45degree", :angle) == amount("90degrees/2", :angle) == 45
+  @test amount("45dgr", :angle) == "Julia doesn't know `dgr`"
   @test startswith(amount("2mm +", :length), "ParseError")
 
   # One amount goes in as tscircuit writes it; other code goes in a comment after its number
   @test attr_for("45°", :angle, 45) == "\"45deg\""
+  @test attr_for("45deg", :angle, 45) == attr_for("45degrees", :angle, 45) == "\"45deg\""
   @test attr_for("0.5rad", :angle, amount("0.5rad", :angle)) == "\"0.5rad\""
   @test attr_for("-4mm", :length, -4) == "\"-4mm\""
   @test attr_for("2inch", :length, 50.8) == "\"2in\""
@@ -108,15 +111,18 @@ end
   @test attr_for("45°", :length, 45) == "{45 /* 45° = 45 */}"   # a unit of the wrong kind is no amount for tscircuit
   @test attr_for("x > 1 ? 2mm : 3mm", :length, 3) == "{3}"  # a comment can't hold it in a tag
 
-  # A field shows the code again while tscircuit still gets the same from it
-  @test code_from_attr("\"45deg\"", :angle, 45) == "45°"
-  @test code_from_attr("\"2in\"", :length, 50.8) == "2inch"
-  @test code_from_attr("{12 /* 1cm + 2mm = 12 */}", :length, 12) == "1cm + 2mm"
-  @test code_from_attr("{30 /* 360° + 30 = 30 */}", :angle, 390) == "360° + 30"
-  @test code_from_attr("{14 /* 1cm + 2mm = 12 */}", :length, 14) === nothing   # the number was changed by hand
-  @test code_from_attr("{12 /* 1cm + 2mm = 12 */}", :length, 14) === nothing   # tscircuit got something else
-  @test code_from_attr("{-width / 2 + 4}", :length, -5) === nothing
-  @test code_from_attr(nothing, :length, 0) === nothing
+  # A field shows what the file has, so an edit shows before tscircuit builds the circuit again
+  @test code_from_attr("\"45deg\"", :angle) == "45°"
+  @test code_from_attr("\"2in\"", :length) == "2inch"
+  @test code_from_attr("{12 /* 1cm + 2mm = 12 */}", :length, "mm") == "1cm + 2mm"
+  @test code_from_attr("{30 /* 360° + 30 = 30 */}", :angle, "°") == "360° + 30"
+  @test code_from_attr("{14 /* 1cm + 2mm = 12 */}", :length, "mm") == "14mm"   # the number was changed by hand
+  @test code_from_attr("{5 /* the left edge */}", :length, "mm") == "5mm"
+  @test code_from_attr("{57.3}", :angle, "°") == "57.3°"
+  @test code_from_attr("{390}", :angle, "°") == "30°"
+  @test code_from_attr("{-width / 2 + 4}", :length, "mm") === nothing   # only tscircuit works that out
+  @test code_from_attr("\"45deg\"", :length, "mm") === nothing
+  @test code_from_attr(nothing, :length) === nothing
 
   # Only the attribute of the field changes
   r1 = ComponentInfo(name="R1", ftype="simple_resistor")
@@ -125,4 +131,13 @@ end
   @test component_attr_text(src, r1, "pcbY") == component_attr_text(TEST_SRC, r1, "pcbY")
   src = rewrite_component_attr(src, r1, "pcbRotation", "\"45deg\"")
   @test component_attr_text(src, r1, "pcbRotation") == "\"45deg\""
+
+  # A tag's place from the last build, after an edit made the tag longer, still finds the whole tag
+  old = find_component_tag_span(TEST_SRC, "R1")
+  stale = ComponentInfo(name="R1", ftype="simple_resistor", span_start=old[1], span_end=old[2])
+  longer = rewrite_component_attr(TEST_SRC, stale, "pcbX", "{12 /* 1cm + 2mm = 12 */}")
+  @test component_attr_text(longer, stale, "pcbX") == "{12 /* 1cm + 2mm = 12 */}"
+  @test component_attr_text(longer, stale, "pcbY") == "{2}"
+  shorter = rewrite_component_attr(longer, stale, "pcbX", "{1}")
+  @test shorter == replace(TEST_SRC, "pcbX={-5}" => "pcbX={1}")
 end
