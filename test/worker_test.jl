@@ -52,11 +52,13 @@ try
     @test occursin("<svg", res.pcb_svg)
     @test occursin("viewBox=", res.pcb_svg)
     @test res.pcb_transform !== nothing
+    @test res.pcb_transform[1] > 5.0  # must parse width=..., not stroke-width=...
     @test occursin("<svg", res.schematic_svg)
     @test occursin("viewBox=", res.schematic_svg)
     @test res.schematic_transform !== nothing
     @test occursin("<svg", res.assembly_svg)
     @test res.assembly_transform !== nothing
+    @test res.assembly_transform[1] > 5.0
     @test !isempty(res.bom)
 
     # Override parameters dynamically!

@@ -50,6 +50,7 @@ pxf(x) = Float64(convert(px, x).value)
   lines::Vector{String} = String[]
   full::Bool = false
   tall::px = 440px
+  pinned::px = 0px
   mode::Symbol = :pcb                      # :pcb, :schematic, :assembly, :view3d
   drawer::Symbol = :none                   # :none, :properties
   selected_kind::Union{Nothing,Symbol} = nothing  # :component, :board, :param

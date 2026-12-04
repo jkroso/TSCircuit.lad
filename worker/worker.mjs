@@ -336,10 +336,10 @@ function parseBoundaryTransform(svg, board, className) {
   const m = svg.match(re);
   if (!m || !board || !(board.width > 0) || !(board.height > 0)) return null;
   const tag = m[0];
-  const rx = Number(tag.match(/\bx="([^"]+)"/)?.[1]);
-  const ry = Number(tag.match(/\by="([^"]+)"/)?.[1]);
-  const rw = Number(tag.match(/\bwidth="([^"]+)"/)?.[1]);
-  const rh = Number(tag.match(/\bheight="([^"]+)"/)?.[1]);
+  const rx = Number(tag.match(/\sx="([^"]+)"/)?.[1]);
+  const ry = Number(tag.match(/\sy="([^"]+)"/)?.[1]);
+  const rw = Number(tag.match(/\swidth="([^"]+)"/)?.[1]);
+  const rh = Number(tag.match(/\sheight="([^"]+)"/)?.[1]);
   if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) return null;
   const scale = Math.min(rw / board.width, rh / board.height);
   const cx = board.center?.x ?? 0;

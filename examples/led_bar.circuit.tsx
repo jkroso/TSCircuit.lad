@@ -20,9 +20,9 @@ export default ({
         const x = -span / 2 + i * pitch + 2
         const sx = -4 + i * 3.5
         return (
-          <group key={i}>
-            <resistor name={`R${i + 1}`} resistance={resistance} footprint="0402" pcbX={x} pcbY={-4} schX={sx} schY={2} />
-            <led name={`D${i + 1}`} color="green" footprint="0603" pcbX={x} pcbY={4} schX={sx} schY={-2} />
+          <group key={i} pcbX={x} schX={sx}>
+            <resistor name={`R${i + 1}`} resistance={resistance} footprint="0402" pcbX={0} pcbY={-4} schX={0} schY={2} />
+            <led name={`D${i + 1}`} color="green" footprint="0603" pcbX={0} pcbY={4} schX={0} schY={-2} />
             <trace from=".J1 > .pin1" to={`.R${i + 1} > .pin1`} />
             <trace from={`.R${i + 1} > .pin2`} to={`.D${i + 1} > .pin1`} />
             <trace from={`.D${i + 1} > .pin2`} to=".J1 > .pin2" />

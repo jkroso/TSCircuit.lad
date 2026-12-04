@@ -265,6 +265,17 @@ try
       @test tables[1].rows[1] == ["Designator", "Type", "Value", "Footprint", "Layer", "PCB X", "PCB Y"]
       @test length(tables[1].rows) == 7  # header + 6 components
 
+      # Fullscreen expand/collapse (can_fill + full_block)
+      @test K.can_fill(v) == true
+      push!(get!(e.nodes, :fillable_registry, Any[]), (md_path, v))
+      K.full!(v, true)
+      @test v.full == true
+      @test K.filling(v) == true
+      @test K.full_block(e) === v
+      K.full!(v, false)
+      @test v.full == false
+      @test K.full_block(e) === nothing
+
       # block_html embeds SVG
       html = K.block_html(e, v)
       @test occursin("<div class=\"tscircuit-board\">", html)
