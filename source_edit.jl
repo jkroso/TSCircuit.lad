@@ -83,17 +83,29 @@ resolve_board_span(src::String, board::BoardInfo) = begin
   find_board_tag_span(src)
 end
 
-"Replace or insert a JSX attribute `attr` inside a single tag slice `tag_text`."
-set_tag_attr(tag_text::AbstractString, attr::AbstractString, value_expr::AbstractString; quote_str::Bool=false) = begin
+"The pattern of the attribute `attr` in a tag: `attr={...}`, `attr=\"...\"` or `attr='...'`, its value captured"
+attr_pattern(attr::AbstractString) =
+  Regex("(?<![A-Za-z0-9_-])" * attr * "\\s*=\\s*(\\{[^{}]*\\}|\"[^\"]*\"|'[^']*')")
+
+"The text of the value of the attribute `attr` in the tag `tag_text`, with its braces or quotes, or nothing"
+tag_attr_text(tag_text::AbstractString, attr::AbstractString) = begin
+  m = match(attr_pattern(attr), String(tag_text))
+  m === nothing ? nothing : String(m.captures[1])
+end
+
+"""
+Replace or insert a JSX attribute `attr` inside a single tag slice `tag_text`.
+With `raw=true`, `value_expr` is the attribute's value as the file has it, with
+its braces or quotes.
+"""
+set_tag_attr(tag_text::AbstractString, attr::AbstractString, value_expr::AbstractString; quote_str::Bool=false, raw::Bool=false) = begin
   t = String(tag_text)
-  formatted = quote_str ? "\"$(escape_string(String(value_expr)))\"" : "{$(value_expr)}"
-  # Match attr={...} or attr="..." or attr='...'
-  re = Regex("(?<![A-Za-z0-9_-])" * attr * "\\s*=\\s*(?:\\{[^{}]*\\}|\"[^\"]*\"|'[^']*')")
-  m = match(re, t)
+  formatted = raw ? String(value_expr) : quote_str ? "\"$(escape_string(String(value_expr)))\"" : "{$(value_expr)}"
+  m = match(attr_pattern(attr), t)
   if m !== nothing
     old = m.match
     # Preserve string format with mm suffix when updating a dimension like width="30mm"
-    if !quote_str && (occursin(r"\"[+-]?\d+(?:\.\d+)?mm\"$", old) || occursin(r"'[+-]?\d+(?:\.\d+)?mm'$", old))
+    if !raw && !quote_str && (occursin(r"\"[+-]?\d+(?:\.\d+)?mm\"$", old) || occursin(r"'[+-]?\d+(?:\.\d+)?mm'$", old))
       q = last(old)
       formatted = "$(q)$(value_expr)mm$(q)"
     end
@@ -125,6 +137,38 @@ rewrite_component_attrs(source::AbstractString, comp::ComponentInfo, updates::Ve
   splice_bytes(src, span[1], span[2], tag)
 end
 
+"The text of the attribute `attr` on the tag of `comp` in `source`, with its braces or quotes, or nothing"
+component_attr_text(source::AbstractString, comp::ComponentInfo, attr::AbstractString) = begin
+  src = String(source)
+  span = resolve_component_span(src, comp)
+  span === nothing ? nothing : tag_attr_text(String(codeunits(src)[span[1]+1:span[2]]), attr)
+end
+
+"The text of the attribute `attr` on the `<board>` tag in `source`, with its braces or quotes, or nothing"
+board_attr_text(source::AbstractString, board::BoardInfo, attr::AbstractString) = begin
+  src = String(source)
+  span = resolve_board_span(src, board)
+  span === nothing ? nothing : tag_attr_text(String(codeunits(src)[span[1]+1:span[2]]), attr)
+end
+
+"Put `text`, an attribute's value with its braces or quotes, as `attr` on the tag of `comp` in `source`"
+rewrite_component_attr(source::AbstractString, comp::ComponentInfo, attr::AbstractString, text::AbstractString) = begin
+  src = String(source)
+  span = resolve_component_span(src, comp)
+  span === nothing && return nothing
+  tag = set_tag_attr(String(codeunits(src)[span[1]+1:span[2]]), attr, text; raw=true)
+  tag === nothing ? nothing : splice_bytes(src, span[1], span[2], tag)
+end
+
+"Put `text`, an attribute's value with its braces or quotes, as `attr` on the `<board>` tag in `source`"
+rewrite_board_attr(source::AbstractString, board::BoardInfo, attr::AbstractString, text::AbstractString) = begin
+  src = String(source)
+  span = resolve_board_span(src, board)
+  span === nothing && return nothing
+  tag = set_tag_attr(String(codeunits(src)[span[1]+1:span[2]]), attr, text; raw=true)
+  tag === nothing ? nothing : splice_bytes(src, span[1], span[2], tag)
+end
+
 "True when `comp` has a concrete JSX tag in `source` that can be moved surgically."
 can_move_component(source::AbstractString, comp::ComponentInfo) =
   resolve_component_span(String(source), comp) !== nothing
@@ -145,8 +189,8 @@ end
 
 "Surgically rewrite `pcbRotation` on `comp` in `source`."
 rewrite_component_rotation(source::AbstractString, comp::ComponentInfo, deg::Real) = begin
-  d = mod(round(Int, Float64(deg)), 360)
-  rewrite_component_attrs(source, comp, [("pcbRotation", string(d), false)])
+  d = mod(round(Float64(deg); digits=2), 360)
+  rewrite_component_attrs(source, comp, [("pcbRotation", format_num(d), false)])
 end
 
 "Surgically rewrite the primary electrical value prop on `comp` (`resistance`, `capacitance`, `inductance`, or `value`)."
@@ -289,4 +333,5 @@ export default ({
 export slugify_name, snap_coord, format_num, find_component_tag_span, find_board_tag_span,
        can_move_component, rewrite_component_pcb_pos, rewrite_component_sch_pos,
        rewrite_component_rotation, rewrite_component_value, rewrite_component_layer,
-       delete_component, rewrite_board_size, rewrite_param_default, starter_circuit
+       delete_component, rewrite_board_size, rewrite_param_default, starter_circuit,
+       tag_attr_text, component_attr_text, board_attr_text, rewrite_component_attr, rewrite_board_attr

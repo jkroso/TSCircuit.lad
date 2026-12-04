@@ -11,6 +11,7 @@
 @use "./source_edit" format_num can_move_component rewrite_component_rotation
 @use "./canvas" CircuitCanvas fit_view! zoom_at! set_canvas_result! set_canvas_mode!
 @use "./inspector" INSPECTOR_W find_selected_object apply_property_edit build_properties_drawer
+@use "./codes" amount WANTS
 @use "./panels" RIBBON_ROW faded mixed panel_colour panel_look Press Card Grip icon_look tab_look tool_look word_look divider menu!
 @use "./host" LADDER palette dark_theme surface_back sans_font ui_label host_editor notify_news! notify_toast! notify_untoast! choose_save_path save_host_page! toggle_fullscreen! export_png_fallback
 
@@ -378,7 +379,14 @@ apply_inspector_edit!(v::CircuitView, prop::Symbol, val) = begin
     end
   end
   new_src = apply_property_edit(v.source, res, v.selected_kind, v.selected_id, prop, val)
+  # Code in a field that comes to no number says why, and the field shows what it had
+  if new_src === nothing && val isa AbstractString && haskey(WANTS, prop)
+    no = amount(val, WANTS[prop])
+    no isa String && notify_toast!(:tscircuit_field, "Can't use $(strip(val))", no; kind=:error, in_window=host_editor(v))
+    return v
+  end
   (new_src === nothing || new_src == v.source) && return v
+  haskey(WANTS, prop) && notify_untoast!(:tscircuit_field; in_window=host_editor(v))
   prop === :delete && select_object!(v, nothing, "")
   apply_source_edit!(v, new_src; commit=true)
   v

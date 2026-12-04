@@ -160,7 +160,7 @@ menu!(w, anchor, items; min_width=190px, now::Int=0) = begin
   rows = [MenuItem(icon=it[1], words=it[2], note=(length(it) >= 4 ? it[3] : ""),
                    checked=(i == now), act=it[end]) for (i, it) in enumerate(items)]
   body = Column(width(min=min_width), padding(4px), child_gap=1px, panel_look(8px)..., rows...)
-  popup!(w, body, anchor; placement=:bottom_end, gap=6px)
+  popup!(w, body; anchor=something(anchor, w.mouse), placement=:below, gap=6px)
   nothing
 end
 

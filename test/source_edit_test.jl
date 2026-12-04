@@ -84,3 +84,45 @@ end
   @test occursin("<resistor", s)
   @test occursin("<led", s)
 end
+
+@use "../codes" amount attr_for code_from_attr
+@use "../source_edit" component_attr_text rewrite_component_attr
+
+@testset "the code of a field in the circuit's file" begin
+  # Julia works out what the code comes to, in millimetres or degrees
+  @test amount("1cm + 2mm", :length) ≈ 12
+  @test amount("1/2inch", :length) ≈ 12.7
+  @test amount("π/4*rad", :angle) ≈ 45
+  @test amount("90", :angle) == 90
+  @test amount("45°", :length) isa String
+  @test startswith(amount("2mm +", :length), "ParseError")
+
+  # One amount goes in as tscircuit writes it; other code goes in a comment after its number
+  @test attr_for("45°", :angle, 45) == "\"45deg\""
+  @test attr_for("0.5rad", :angle, amount("0.5rad", :angle)) == "\"0.5rad\""
+  @test attr_for("-4mm", :length, -4) == "\"-4mm\""
+  @test attr_for("2inch", :length, 50.8) == "\"2in\""
+  @test attr_for("12", :length, 12) == "{12}"
+  @test attr_for("1cm + 2mm", :length, 12) == "{12 /* 1cm + 2mm = 12 */}"
+  @test attr_for("360° + 30", :angle, 390) == "{30 /* 360° + 30 = 30 */}"
+  @test attr_for("45°", :length, 45) == "{45 /* 45° = 45 */}"   # a unit of the wrong kind is no amount for tscircuit
+  @test attr_for("x > 1 ? 2mm : 3mm", :length, 3) == "{3}"  # a comment can't hold it in a tag
+
+  # A field shows the code again while tscircuit still gets the same from it
+  @test code_from_attr("\"45deg\"", :angle, 45) == "45°"
+  @test code_from_attr("\"2in\"", :length, 50.8) == "2inch"
+  @test code_from_attr("{12 /* 1cm + 2mm = 12 */}", :length, 12) == "1cm + 2mm"
+  @test code_from_attr("{30 /* 360° + 30 = 30 */}", :angle, 390) == "360° + 30"
+  @test code_from_attr("{14 /* 1cm + 2mm = 12 */}", :length, 14) === nothing   # the number was changed by hand
+  @test code_from_attr("{12 /* 1cm + 2mm = 12 */}", :length, 14) === nothing   # tscircuit got something else
+  @test code_from_attr("{-width / 2 + 4}", :length, -5) === nothing
+  @test code_from_attr(nothing, :length, 0) === nothing
+
+  # Only the attribute of the field changes
+  r1 = ComponentInfo(name="R1", ftype="simple_resistor")
+  src = rewrite_component_attr(TEST_SRC, r1, "pcbX", "{12 /* 1cm + 2mm = 12 */}")
+  @test component_attr_text(src, r1, "pcbX") == "{12 /* 1cm + 2mm = 12 */}"
+  @test component_attr_text(src, r1, "pcbY") == component_attr_text(TEST_SRC, r1, "pcbY")
+  src = rewrite_component_attr(src, r1, "pcbRotation", "\"45deg\"")
+  @test component_attr_text(src, r1, "pcbRotation") == "\"45deg\""
+end

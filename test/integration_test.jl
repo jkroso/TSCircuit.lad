@@ -11,6 +11,10 @@
 @use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed! tell_checks!
 @use "../model" CircuitResult CheckIssue
 @use "../inspector" apply_property_edit PropField
+@use "../panels" MenuItem
+@use "../source_edit" format_num
+@use "github.com/jkroso/MiniFB.jl" Keys
+@use "/Users/jake/Desktop/JuliaLang/Ladder/test/drive" drive
 
 const TSCIRCUIT_DIR = normpath(joinpath(@__DIR__, ".."))
 
@@ -441,6 +445,20 @@ target_ma = 10mA
       @test v.result.trace_count == 56
       @test count(d -> d.severity === :error, v.result.diagnostics) == 0
 
+      # 3d. Direct vector SVG drawing via Ladder's web/svg.jl (zero temp files, crisp at any zoom)
+      @test isdefined(K, :parse_svg) && isdefined(K, :draw_svg)
+      for mode in (:pcb, :schematic)
+        set_mode!(v, mode)
+        info = Ref(K.Skia.sk_image_info_t(C_NULL, K.Skia.SK_COLOR_TYPE_RGBA_8888, K.Skia.SK_ALPHA_TYPE_PREMUL, Int32(320), Int32(200)))
+        surf = K.Skia.sk_surface_make_raster_n32_premul(pointer_from_objref(info), C_NULL)
+        @test surf != C_NULL
+        ctx = K.Skia.sk_surface_get_canvas(surf)
+        ui = K.ConcreteRect(K.px(0), K.px(0), K.px(320), K.px(200))
+        K.draw(ctx, (K.px(320), K.px(200)), ui, v.canvas)
+        K.Skia.sk_surface_unref(surf)
+      end
+      @test length(v.canvas.svg_cache) >= 2
+
       # 4. Inline named sum propagation (`!`vcc = 5V`` -> `!`vcc = 12V``)
       sum_path = joinpath(dir, "inline.md")
       write(sum_path, "Supply rail !`vcc = 5V` powers the board.\n")
@@ -459,6 +477,110 @@ target_ma = 10mA
       @test length(K.toasts_in(e)) == 4
       tell_checks!(v, CircuitResult(ok=true, diagnostics=CheckIssue[]))
       @test isempty(K.toasts_in(e))
+    finally
+      rm(dir; recursive=true, force=true)
+    end
+  end
+
+  @testset "Rotate takes any angle, and the menus open" begin
+    # Every menu of the extension threw once (popup! takes its anchor as a keyword), and
+    # UI.jl only logs an error from a click, so the box did nothing. Click them for real.
+    dir = mktempdir()
+    try
+      md_path = joinpath(dir, "led_bar.md")
+      cp(joinpath(TSCIRCUIT_DIR, "examples", "led_bar.md"), md_path)
+      e = K.build_editor(md_path)
+      w = K.window!(e, size=(K.px(1400), K.px(1100)))
+      D = drive(w, latest=true)
+      v = nothing
+      compiled() = begin
+        vs = [n for n in values(e.nodes) if n isa TSCircuit.CircuitView]
+        v = isempty(vs) ? nothing : vs[1]
+        v !== nothing && v.result !== nothing && v.result.ok
+      end
+      tick() = (D.frames(); K.EACH_FRAME[:tscircuit](e))
+      wait_for(compiled; on_tick=tick)
+      @test v !== nothing && v.result.ok
+      act!(v, (:select, :component, "C1"))
+      D.frames()
+      c1() = v.result.components[findfirst(x -> x.name == "C1", v.result.components)]
+
+      value = v.parts[(:pfield, ((:component, "C1"), :value))]
+      @test value.code_box !== nothing   # the value has the colours of code, as PCB X has
+
+      # Each number is Julia code with its unit, not a number with a unit beside it
+      pcb_x = v.parts[(:pfield, ((:component, "C1"), :pcb_x))]
+      @test pcb_x.value_text == "-5mm"
+      rotate = v.parts[(:pfield, ((:component, "C1"), :rotation))]
+      @test rotate.code_box !== nothing
+      @test rotate.value_text == format_num(mod(c1().pcb_rotation, 360)) * "°"   # the number, as the file has no code for it
+
+      # Type an angle in radians, press Return: tscircuit gets degrees, and the field keeps the code
+      D.click(rotate.code_box)
+      D.key(Keys.a, Keys.cmd)
+      D.typed("π/4*rad")
+      D.key(Keys.enter)
+      @test occursin("pcbRotation={45 /* π/4*rad = 45 */}", v.source)
+      @test wait_for(() -> compiled() && c1().pcb_rotation ≈ 45; on_tick=tick)
+      D.frames()
+      @test rotate.value_text == "π/4*rad"
+
+      # One amount goes in as tscircuit writes it, and a sum goes in a comment
+      act!(v, (:prop, :rotation, "22.5°"))
+      @test occursin("pcbRotation=\"22.5deg\"", v.source)
+      @test wait_for(() -> compiled() && c1().pcb_rotation ≈ 22.5; on_tick=tick)
+      D.frames()
+      @test rotate.value_text == "22.5°"
+      act!(v, (:prop, :rotation, "360° + 30"))
+      @test occursin("pcbRotation={30 /* 360° + 30 = 30 */}", v.source)
+      @test wait_for(() -> compiled() && c1().pcb_rotation ≈ 30; on_tick=tick)
+
+      # A length in tscircuit's units stays as typed, even below zero, and the other field keeps its own code
+      pcb_y = v.parts[(:pfield, ((:component, "C1"), :pcb_y))]
+      act!(v, (:prop, :pcb_y, "-4mm"))
+      @test occursin("pcbY=\"-4mm\"", v.source)
+      act!(v, (:prop, :pcb_x, "1cm + 2mm"))
+      @test occursin("pcbX={12 /* 1cm + 2mm = 12 */}", v.source)
+      @test occursin("pcbY=\"-4mm\"", v.source)
+      @test wait_for(() -> compiled() && c1().pcb_x ≈ 12 && c1().pcb_y ≈ -4; on_tick=tick)
+      D.frames()
+      @test pcb_x.value_text == "1cm + 2mm"
+      @test pcb_y.value_text == "-4mm"
+
+      # A number changed by hand in the file shows as that number
+      set_source!(v, replace(v.source, "pcbX={12 /* 1cm + 2mm = 12 */}" => "pcbX={14 /* 1cm + 2mm = 12 */}"); immediate=false, from_disk=false)
+      @test wait_for(() -> compiled() && c1().pcb_x ≈ 14; on_tick=tick)
+      D.frames()
+      @test pcb_x.value_text == "14mm"
+
+      # Code that comes to no length changes nothing, and a toast says why
+      K.clear_toasts!(e)
+      before = v.source
+      act!(v, (:prop, :pcb_x, "45°"))
+      @test v.source == before
+      @test any(t -> occursin("isn't a length", t.words), K.toasts_in(e))
+      act!(v, (:prop, :pcb_x, "2mm +"))
+      @test v.source == before
+      @test any(t -> startswith(t.words, "ParseError"), K.toasts_in(e))
+      act!(v, (:prop, :pcb_x, "-5mm"))
+      @test isempty(K.toasts_in(e))
+
+      layer = v.parts[(:pchoice, ((:component, "C1"), :layer))]
+      D.at(layer)
+      @test K.hittest(w) === layer
+      D.click(layer)
+      menus = collect(K.popups(w))
+      @test length(menus) == 1
+      rows = [r.from for r in only(menus).content.children if r.from isa MenuItem]
+      @test [r.words for r in rows] == ["Top", "Bottom"]
+      D.click(rows[2])
+      @test isempty(K.popups(w))
+      @test occursin("layer=\"bottom\"", v.source)
+
+      D.click(v.parts[(:press, (:tool, :export_menu))])
+      @test length(collect(K.popups(w))) == 1
+      K.close_popup!(w)
+      close(w)
     finally
       rm(dir; recursive=true, force=true)
     end

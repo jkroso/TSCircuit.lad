@@ -7,8 +7,9 @@
 @use "github.com/jkroso/UI.jl" Box Column Row Scroll Text TextInput Icon SemanticUI GrowType Alignment WrapMode width height padding background border radius px describe handled focus onblur window_of ishovered cursor click_starts! click_ends! skia_font
 @use Colors: @colorant_str, RGBA
 @use "./model" ParamSpec BoardInfo ComponentInfo CircuitResult
-@use "./source_edit" format_num can_move_component rewrite_component_pcb_pos rewrite_component_sch_pos rewrite_component_rotation rewrite_component_value rewrite_component_layer delete_component rewrite_board_size rewrite_param_default
+@use "./source_edit" format_num can_move_component rewrite_component_value rewrite_component_layer delete_component rewrite_param_default component_attr_text board_attr_text rewrite_component_attr rewrite_board_attr
 @use "./host" palette dark_theme sans_font mono_font ui_label code_input input_code set_input_code!
+@use "./codes" workspace WANTS amount attr_for code_from_attr
 @use "./panels" faded mixed panel_colour panel_look word_look menu! menu_width show_tip!
 
 const GROW = GrowType.Grow
@@ -18,7 +19,6 @@ const INSPECTOR_MAX_W = 460px
 const LABEL_W = 70px
 const FIELD_H = 28px
 
-const ROTATE_OPTIONS = ((0, "0°"), (90, "90°"), (180, "180°"), (270, "270°"))
 const LAYER_OPTIONS = (("top", "Top"), ("bottom", "Bottom"))
 
 humanize_type(ftype::AbstractString) = begin
@@ -26,43 +26,6 @@ humanize_type(ftype::AbstractString) = begin
   s = strip(replace(s, '_' => ' ', '-' => ' '))
   isempty(s) ? "Component" : uppercasefirst(s)
 end
-
-parse_number_or_eval(raw::AbstractString) = begin
-  s = strip(String(raw))
-  isempty(s) && return nothing
-  # Strip optional trailing mm unit
-  cleaned = endswith(lowercase(s), "mm") ? strip(s[1:end-2]) : s
-  v = tryparse(Float64, cleaned)
-  v !== nothing && isfinite(v) && return v
-  # Allow simple arithmetic like `36 + 4` or `50 / 2` in Ladder's code field
-  try
-    ex = Meta.parse(cleaned)
-    val = eval_simple_arith(ex)
-    val !== nothing && isfinite(val) && return Float64(val)
-  catch end
-  nothing
-end
-
-eval_simple_arith(x::Real) = Float64(x)
-eval_simple_arith(ex::Expr) = begin
-  ex.head === :call || return nothing
-  op = ex.args[1]
-  args = [eval_simple_arith(a) for a in ex.args[2:end]]
-  any(isnothing, args) && return nothing
-  if op === :+ && length(args) >= 1
-    return length(args) == 1 ? args[1] : sum(args)
-  elseif op === :- && length(args) == 1
-    return -args[1]
-  elseif op === :- && length(args) == 2
-    return args[1] - args[2]
-  elseif op === :* && length(args) >= 2
-    return prod(args)
-  elseif op === :/ && length(args) == 2 && args[2] != 0.0
-    return args[1] / args[2]
-  end
-  nothing
-end
-eval_simple_arith(::Any) = nothing
 
 # --- Pure selection lookup & property edits ----------------------------------------------
 
@@ -82,6 +45,19 @@ find_selected_object(res::Union{Nothing,CircuitResult}, kind::Union{Nothing,Symb
   nothing
 end
 
+"The attribute on a part's tag that each field of the part sets"
+const ATTRS = Dict(:pcb_x => "pcbX", :pcb_y => "pcbY", :sch_x => "schX", :sch_y => "schY", :rotation => "pcbRotation")
+
+"The attribute's text for `value`, the code of a field or a number, which came to `v`"
+attr_text(value, want::Symbol, v::Real) = value isa AbstractString ? attr_for(value, want, v) : attr_for(v, want)
+
+"""
+What the field of `attr` shows: the code the file keeps for it, or else `now`,
+the value tscircuit got, with `unit` after it
+"""
+field_code(raw, want::Symbol, now::Real, unit::AbstractString) =
+  something(code_from_attr(raw, want, now), format_num(want === :angle ? mod(now, 360) : now) * unit)
+
 apply_property_edit(source::AbstractString, res::Union{Nothing,CircuitResult},
                     kind::Symbol, id::AbstractString, prop::Symbol, value) = begin
   obj = find_selected_object(res, kind, id)
@@ -89,48 +65,30 @@ apply_property_edit(source::AbstractString, res::Union{Nothing,CircuitResult},
   if kind === :component && obj isa ComponentInfo
     if prop === :delete
       return delete_component(source, obj)
-    elseif prop === :pcb_x
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_component_pcb_pos(source, obj, v, obj.pcb_y; fine=true)
-    elseif prop === :pcb_y
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_component_pcb_pos(source, obj, obj.pcb_x, v; fine=true)
-    elseif prop === :sch_x
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_component_sch_pos(source, obj, v, obj.sch_y; fine=true)
-    elseif prop === :sch_y
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_component_sch_pos(source, obj, obj.sch_x, v; fine=true)
-    elseif prop === :rotation
-      deg = value isa Real && !(value isa Bool) ? round(Int, Float64(value)) : tryparse(Int, strip(string(value)))
-      deg === nothing && return nothing
-      return rewrite_component_rotation(source, obj, deg)
+    elseif haskey(ATTRS, prop)
+      want = WANTS[prop]
+      v = amount(value, want)
+      v isa Float64 || return nothing
+      return rewrite_component_attr(source, obj, ATTRS[prop], attr_text(value, want, v))
     elseif prop === :layer
       return rewrite_component_layer(source, obj, string(value))
     elseif prop === :value
       return rewrite_component_value(source, obj, string(value))
     end
   elseif kind === :board && obj isa BoardInfo
-    if prop === :width
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_board_size(source, obj, clamp(v, 5.0, 500.0), obj.height)
-    elseif prop === :height
-      v = parse_number_or_eval(string(value))
-      v === nothing && return nothing
-      return rewrite_board_size(source, obj, obj.width, clamp(v, 5.0, 500.0))
+    if prop in (:width, :height)
+      v = amount(value, :length)
+      v isa Float64 || return nothing
+      fits = clamp(v, 5.0, 500.0)
+      return rewrite_board_attr(source, obj, String(prop), fits == v ? attr_text(value, :length, v) : attr_for(fits, :length))
     end
   elseif kind === :param && obj isa ParamSpec
     if prop === :default_value
       if obj.kind === :boolean
         return rewrite_param_default(source, obj.name, Bool(value); kind=:boolean)
       elseif obj.kind === :number
-        v = parse_number_or_eval(string(value))
-        v === nothing && return nothing
+        v = amount(value, :number)
+        v isa Float64 || return nothing
         return rewrite_param_default(source, obj.name, v; kind=:number)
       else
         return rewrite_param_default(source, obj.name, string(value); kind=:string)
@@ -332,7 +290,7 @@ prop_field!(part_fn, host, on_act, key, prop::Symbol, val_text::AbstractString; 
   f.placeholder = String(placeholder)
   f.code = code
   if code && f.code_box === nothing
-    f.code_box = code_input(f.value_text)
+    f.code_box = code_input(f.value_text; workspace=workspace())
     f.code_box === nothing || setfield!(f.code_box, :parent, f)
   end
   if changed
@@ -441,18 +399,18 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
   if kind === :component && obj isa ComponentInfo
     push!(rows, info_line("Type", humanize_type(obj.ftype)))
     if can_edit_comp
-      push!(rows, labelled("Value", track_field(prop_field!(part_fn, host, on_act, (obj_key, :value), :value, obj.value; code=false))))
+      push!(rows, labelled("Value", track_field(prop_field!(part_fn, host, on_act, (obj_key, :value), :value, obj.value))))
     elseif !isempty(obj.value)
       push!(rows, info_line("Value", obj.value))
     end
     isempty(obj.footprint) || push!(rows, info_line("Footprint", obj.footprint))
     if can_edit_comp
       push!(rows, labelled("Layer", prop_choice!(part_fn, host, on_act, (obj_key, :layer), :layer, lowercase(obj.layer), LAYER_OPTIONS)))
-      push!(rows, labelled("PCB X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_x), :pcb_x, format_num(obj.pcb_x); suffix="mm"))))
-      push!(rows, labelled("PCB Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_y), :pcb_y, format_num(obj.pcb_y); suffix="mm"))))
-      push!(rows, labelled("Rotate", prop_choice!(part_fn, host, on_act, (obj_key, :rotation), :rotation, mod(round(Int, obj.pcb_rotation), 360), ROTATE_OPTIONS)))
-      push!(rows, labelled("Sch X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_x), :sch_x, format_num(obj.sch_x)))))
-      push!(rows, labelled("Sch Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_y), :sch_y, format_num(obj.sch_y)))))
+      push!(rows, labelled("PCB X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_x), :pcb_x, field_code(component_attr_text(source, obj, "pcbX"), :length, obj.pcb_x, "mm")))))
+      push!(rows, labelled("PCB Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_y), :pcb_y, field_code(component_attr_text(source, obj, "pcbY"), :length, obj.pcb_y, "mm")))))
+      push!(rows, labelled("Rotate", track_field(prop_field!(part_fn, host, on_act, (obj_key, :rotation), :rotation, field_code(component_attr_text(source, obj, "pcbRotation"), :angle, obj.pcb_rotation, "°")))))
+      push!(rows, labelled("Sch X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_x), :sch_x, field_code(component_attr_text(source, obj, "schX"), :number, obj.sch_x, "")))))
+      push!(rows, labelled("Sch Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_y), :sch_y, field_code(component_attr_text(source, obj, "schY"), :number, obj.sch_y, "")))))
     else
       push!(rows, info_line("Layer", uppercasefirst(obj.layer)))
       push!(rows, info_line("PCB", "$(format_num(obj.pcb_x)), $(format_num(obj.pcb_y)) mm · $(round(Int, obj.pcb_rotation))°"))
@@ -460,8 +418,8 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
     end
 
   elseif kind === :board && obj isa BoardInfo
-    push!(rows, labelled("Width", track_field(prop_field!(part_fn, host, on_act, (obj_key, :width), :width, format_num(obj.width); suffix="mm"))))
-    push!(rows, labelled("Height", track_field(prop_field!(part_fn, host, on_act, (obj_key, :height), :height, format_num(obj.height); suffix="mm"))))
+    push!(rows, labelled("Width", track_field(prop_field!(part_fn, host, on_act, (obj_key, :width), :width, field_code(board_attr_text(source, obj, "width"), :length, obj.width, "mm")))))
+    push!(rows, labelled("Height", track_field(prop_field!(part_fn, host, on_act, (obj_key, :height), :height, field_code(board_attr_text(source, obj, "height"), :length, obj.height, "mm")))))
     push!(rows, info_line("Layers", "$(obj.num_layers) · $(uppercase(obj.material)) ($(format_num(obj.thickness)) mm)"))
     if res !== nothing
       push!(rows, info_line("Stats", "$(length(res.components)) parts · $(res.trace_count) traces · $(res.pad_count) pads"))
