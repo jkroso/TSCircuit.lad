@@ -92,20 +92,28 @@ declared_param_names(src::AbstractString) = begin
   names
 end
 
-"Convert a Ladder sheet/inline-sum expression string into a JS-friendly parameter value."
-parse_param_expr(expr::AbstractString) = begin
+"Convert a Ladder sheet/inline-sum expression or formatted result string into a JS-friendly parameter value."
+parse_param_expr(expr::AbstractString; want_kind::Symbol=:auto) = begin
   s = strip(String(expr))
   isempty(s) && return nothing
   s == "true" && return true
   s == "false" && return false
-  # Strip optional trailing physical length unit (`36mm` -> 36.0)
-  m_num = match(r"^([+-]?(?:\d+\.?\d*|\.\d+))\s*(mm)?$", s)
-  if m_num !== nothing
-    val = tryparse(Float64, m_num.captures[1])
-    val !== nothing && return (isinteger(val) ? round(Int, val) : val)
-  end
   if (startswith(s, '"') && endswith(s, '"')) || (startswith(s, '\'') && endswith(s, '\''))
     return length(s) >= 2 ? s[2:end-1] : ""
+  end
+  # Parse number with optional common electronics/length units (`56mm`, `5V`, `10mA`, `2.5cm`, `100kΩ`, `470ohm`)
+  m_num = match(r"^([+-]?(?:\d+\.?\d*|\.\d+))\s*([A-Za-zΩµμ/^\d]*)$", s)
+  if m_num !== nothing
+    val = tryparse(Float64, m_num.captures[1])
+    unit = String(m_num.captures[2])
+    if val !== nothing && isfinite(val)
+      if want_kind === :string && !isempty(unit)
+        return s
+      end
+      # Convert cm/m to mm when length unit is used
+      scaled = unit == "cm" ? val * 10.0 : unit == "m" ? val * 1000.0 : val
+      return isinteger(scaled) ? round(Int, scaled) : scaled
+    end
   end
   nothing
 end
@@ -116,56 +124,61 @@ collect_page_props(e, v::CircuitView) = begin
   (e === nothing || !has_ladder() || v.first <= 0) && return out
   pnames = declared_param_names(v.source)
   isempty(pnames) && return out
-  pset = Set(pnames)
+  # Map exact name and slugified name -> canonical TSX prop name
+  by_key = Dict{String,String}()
+  for pn in pnames
+    by_key[pn] = pn
+    by_key[slugify_name(pn; fallback=pn)] = pn
+  end
+  match_prop(raw_name::AbstractString) = begin
+    n = strip(String(raw_name))
+    haskey(by_key, n) && return by_key[n]
+    get(by_key, slugify_name(n; fallback=n), nothing)
+  end
   L = ladder()
   # 1. Evaluated inline sums (e.g. !`width = 48`)
   if isdefined(L, :page_sums)
     sums = try L.page_sums(e) catch; Dict{Symbol,Any}() end
     for (k, val) in sums
-      ks = String(k)
-      ks in pset || continue
+      prop = match_prop(String(k))
+      prop === nothing && continue
       if val isa Bool
-        out[ks] = val
+        out[prop] = val
       elseif val isa Real
         f = Float64(val)
-        out[ks] = isinteger(f) ? round(Int, f) : f
+        out[prop] = isinteger(f) ? round(Int, f) : f
       elseif val isa AbstractString
-        out[ks] = String(val)
+        out[prop] = String(val)
+      else
+        parsed = parse_param_expr(string(val))
+        parsed === nothing || (out[prop] = parsed)
       end
     end
   end
   # 2. Sheet & block bindings above `v.first`
   if isdefined(L, :page_given)
     given = try L.page_given(e, v.first; sums=true) catch; Tuple{String,String}[] end
-    # Evaluate sheets via Ladder's `tally` when available so arithmetic expressions (e.g. `width = 20 + 16`) resolve
-    evaluated = Dict{String,Any}()
+    # Evaluate all prior rows together via Ladder's `tally` so arithmetic & units resolve (e.g. `width = 18 + leds * pitch`)
+    evaluated = Dict{String,String}()
     if !isempty(given) && isdefined(L, :tally)
-      rows = [(n, ex) for (n, ex) in given if !isempty(n)]
+      rows = Tuple{String,String}[(String(n), String(ex)) for (n, ex) in given if !isempty(n)]
       try
-        res = L.tally(rows)
-        if hasproperty(res, :named)
-          for (n, val) in res.named
-            evaluated[String(n)] = val
+        results = L.tally(rows)
+        if results isa AbstractVector && length(results) == length(rows)
+          for ((n, _), r) in zip(rows, results)
+            if hasproperty(r, :failed) && !r.failed && hasproperty(r, :text) && !isempty(r.text)
+              evaluated[n] = String(r.text)
+            end
           end
         end
       catch end
     end
     for (name, expr) in given
-      name in pset || continue
-      if haskey(evaluated, name)
-        val = evaluated[name]
-        if val isa Bool
-          out[name] = val
-        elseif val isa Real
-          f = Float64(val)
-          out[name] = isinteger(f) ? round(Int, f) : f
-        elseif val isa AbstractString
-          out[name] = String(val)
-        end
-      else
-        parsed = parse_param_expr(expr)
-        parsed === nothing || (out[name] = parsed)
-      end
+      prop = match_prop(name)
+      prop === nothing && continue
+      text = get(evaluated, String(name), String(expr))
+      parsed = parse_param_expr(text)
+      parsed === nothing || (out[prop] = parsed)
     end
   end
   out

@@ -1,0 +1,113 @@
+# Parametric LED Indicator Bar
+
+Edit or drag any number in the **Design Inputs** sheet below to resize the PCB, add or remove LED channels, and recalculate the current-limiting resistors live. Switch between **PCB**, **Schematic**, **Assembly**, and **3D** views at the bottom of the board, click any part to inspect or drag it, or press `⌘E` to inspect the raw source.
+
+## Design Inputs
+
+```sheet
+leds =      4
+pitch =     9mm
+height =    22mm
+width =     18mm + leds * pitch
+vcc =       5V
+target_ma = 10mA
+```
+
+## Circuit Board
+
+```tscircuit
+export default ({
+  width = 54,
+  height = 22,
+  leds = 4,
+  pitch = 9,
+  vcc = 5,
+  target_ma = 10,
+}: {
+  width?: number
+  height?: number
+  leds?: number
+  pitch?: number
+  vcc?: number
+  target_ma?: number
+}) => {
+  const vf = 2.0
+  const ohms = Math.max(100, Math.round((vcc - vf) / (target_ma / 1000)))
+  const resistance = `${ohms}ohm`
+  const span = Math.max(0, (leds - 1) * pitch)
+  const startX = -span / 2 + 4
+
+  return (
+    <board width={width} height={height} title="LED Bar">
+      <pinheader
+        name="J1"
+        pinCount={2}
+        footprint="pinrow2"
+        pcbX={-width / 2 + 4.5}
+        pcbY={0}
+        schX={-8}
+        schY={0}
+      />
+      <capacitor
+        name="C1"
+        capacitance="100nF"
+        footprint="0402"
+        pcbX={-width / 2 + 9.5}
+        pcbY={-5}
+        schX={-5.5}
+        schY={-3}
+      />
+      <trace from=".C1 > .pin1" to=".J1 > .pin1" />
+      <trace from=".C1 > .pin2" to=".J1 > .pin2" />
+
+      {Array.from({ length: leds }, (_, i) => {
+        const x = startX + i * pitch
+        const sx = -2.5 + i * 3.5
+        return (
+          <group key={i}>
+            <resistor
+              name={`R${i + 1}`}
+              resistance={resistance}
+              footprint="0402"
+              pcbX={x}
+              pcbY={-4}
+              schX={sx}
+              schY={2}
+            />
+            <led
+              name={`D${i + 1}`}
+              color="green"
+              footprint="0603"
+              pcbX={x}
+              pcbY={4}
+              schX={sx}
+              schY={-2}
+            />
+            <trace from=".J1 > .pin1" to={`.R${i + 1} > .pin1`} />
+            <trace from={`.R${i + 1} > .pin2`} to={`.D${i + 1} > .pin1`} />
+            <trace from={`.D${i + 1} > .pin2`} to=".J1 > .pin2" />
+          </group>
+        )
+      })}
+    </board>
+  )
+}
+```
+
+Board size: !`led_bar.width` × !`led_bar.height` (!`led_bar.area`, !`led_bar.layers`-layer FR4) with !`led_bar.parts` parts, !`led_bar.traces` routed traces, and !`led_bar.pads` pads.
+
+## Power & Production Estimate
+
+```sheet
+Batch size =         25
+PCB rate =           0.18AUD/cm^2
+Part cost =          0.14AUD
+Placement per pad =  0.02AUD
+Total current =      leds * target_ma
+Total power =        vcc * Total current
+PCB per board =      led_bar.area * PCB rate
+Parts per board =    led_bar.parts * Part cost
+Assembly per board = led_bar.pads * Placement per pad
+Unit cost =          PCB per board + Parts per board + Assembly per board
+Batch total =        Unit cost * Batch size
+```

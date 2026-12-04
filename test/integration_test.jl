@@ -266,6 +266,57 @@ try
     end
   end
 
+  @testset "examples/led_bar.md: input sheet -> parametric board -> output metrics & cost sheet" begin
+    md_path = joinpath(TSCIRCUIT_DIR, "examples", "led_bar.md")
+    @test isfile(md_path)
+    e = K.build_editor(md_path)
+
+    fence_i = findfirst(l -> strip(l) == "```tscircuit", e.buf.lines)
+    @test fence_i !== nothing
+    fence_t = findnext(l -> strip(l) == "```", e.buf.lines, fence_i + 1)
+    @test fence_t !== nothing
+
+    v = K.block_make(TSCircuit.CircuitView, 1)
+    v.first = fence_i
+    v.last = fence_t
+    setfield!(v, :parent, e)
+    e.nodes[(:block, "tscircuit", md_path, 1)] = v
+    reg = get!(e.nodes, :block_registry, Any[])
+    push!(reg, ("tscircuit", md_path, v))
+
+    K.reread!(v, e.buf.lines[fence_i+1:fence_t-1])
+    ok = wait_for(() -> v.result !== nothing && v.result.ok && v.result_version > 0;
+                  on_tick=() -> K.block_tick!(v))
+    @test ok
+
+    # Input sheet (including computed `width = 18mm + leds * pitch` and unit-bearing values) bound cleanly
+    @test v.page_props["leds"] == 4
+    @test v.page_props["pitch"] == 9
+    @test v.page_props["height"] == 22
+    @test v.page_props["width"] == 54
+    @test v.page_props["vcc"] == 5
+    @test v.page_props["target_ma"] == 10
+    @test v.result.board.width ≈ 54.0 atol=0.1
+    @test v.result.board.height ≈ 22.0 atol=0.1
+    @test length(v.result.components) == 10  # J1 + C1 + 4*(R+D)
+    @test any(c -> c.name == "R1" && occursin("300", c.value), v.result.components)
+
+    # Downstream Power & Production Estimate sheet evaluates cleanly with `led_bar` output bindings
+    sheet2_i = findnext(l -> strip(l) == "```sheet", e.buf.lines, fence_t + 1)
+    @test sheet2_i !== nothing
+    sheet2_t = findnext(l -> strip(l) == "```", e.buf.lines, sheet2_i + 1)
+    @test sheet2_t !== nothing
+    given = K.page_given(e, sheet2_i; sums=true)
+    @test any(p -> p[1] == "led_bar", given)
+    sheet2_rows = Tuple{String,String}[
+      (strip(split(l, '='; limit=2)[1]), strip(split(l, '='; limit=2)[2]))
+      for l in e.buf.lines[sheet2_i+1:sheet2_t-1] if occursin('=', l)
+    ]
+    sheet2_res = K.tally(sheet2_rows; given=given)
+    @test length(sheet2_res) == length(sheet2_rows)
+    @test all(r -> !r.failed && !isempty(r.text), sheet2_res)
+  end
+
   @testset "AT_QUIT cleanly stops worker" begin
     K.AT_QUIT[:tscircuit]()
     @test !TSCircuit.running()

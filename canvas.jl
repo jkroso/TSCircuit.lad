@@ -7,7 +7,7 @@
 @use Colors: @colorant_str, RGBA
 @use "./model" ComponentInfo CircuitResult
 @use "./source_edit" can_move_component rewrite_component_pcb_pos rewrite_component_sch_pos snap_coord format_num
-@use "./host" palette dark_theme surface_back sans_font rasterize_svg forget_svg!
+@use "./host" palette surface_back sans_font rasterize_svg forget_svg!
 
 svg_cache_dir() = joinpath(tempdir(), "tscircuit_ladder_svg")
 const SVG_BUCKETS = (1000, 1600, 2400, 3200)
@@ -69,6 +69,8 @@ end
   on_drag_preview::Any = nothing
   on_drag_commit::Any = nothing
 end
+
+# --- SVG rasterization cache -------------------------------------------------------------
 
 bucket_side(req_px::Real) = begin
   r = Float64(req_px)
@@ -158,7 +160,8 @@ fit_view!(c::CircuitCanvas) = begin
   c
 end
 
-# Compute `(scale, ox, oy)` mapping SVG viewBox `(vx, vy)` -> screen `(ox + (vx - vb_x)*scale, oy + (vy - vb_y)*scale)`
+# --- Camera & coordinate transforms ------------------------------------------------------
+
 svg_to_screen_transform(c::CircuitCanvas, bx::Float64, by::Float64, bw::Float64, bh::Float64) = begin
   _, vb, _ = active_svg_and_box(c.result, c.view_mode)
   vx, vy, vw, vh = vb
@@ -184,7 +187,6 @@ svg_to_screen_transform(c::CircuitCanvas, bx::Float64, by::Float64, bw::Float64,
   (scale, ox, oy, vx, vy, vw, vh)
 end
 
-# Map world (mm for PCB, schematic units for Schematic) -> SVG coordinates using 6-tuple matrix `[a, b, c, d, e, f]`
 world_to_svg(mat::NTuple{6,Float64}, wx::Float64, wy::Float64) =
   (mat[1] * wx + mat[3] * wy + mat[5], mat[2] * wx + mat[4] * wy + mat[6])
 
@@ -282,7 +284,76 @@ zoom_at!(c::CircuitCanvas, factor::Real, mx::Float64, my::Float64) = begin
   c
 end
 
-describe(c::CircuitCanvas) = Box(width(grow=GrowType.Grow), height(grow=GrowType.Grow))
+# --- Skia drawing helpers (matching ArchLang.lad) ----------------------------------------
+
+sk_paint(colour, wide::Real=0.0) = begin
+  p = Skia.sk_paint_new()
+  Skia.sk_paint_set_antialias(p, true)
+  Skia.sk_paint_set_color(p, sk_color(colour))
+  Skia.sk_paint_set_style(p, wide > 0 ? Skia.SK_PAINT_STYLE_STROKE : Skia.SK_PAINT_STYLE_FILL)
+  if wide > 0
+    Skia.sk_paint_set_stroke_width(p, Float32(wide))
+    Skia.sk_paint_set_stroke_join(p, Skia.SK_STROKE_JOIN_ROUND)
+    Skia.sk_paint_set_stroke_cap(p, Skia.SK_STROKE_CAP_ROUND)
+  end
+  p
+end
+
+draw_round_rect(ctx, x, y, w, h, r; fill=nothing, stroke=nothing, wide=1.0, dashed=false) = begin
+  path = Skia.sk_path_new()
+  rect = Ref(Skia.sk_rect_t(Float32(x), Float32(y), Float32(x + w), Float32(y + h)))
+  Skia.sk_path_add_rounded_rect(path, rect, Float32(r), Float32(r), Skia.SK_PATH_DIRECTION_CW)
+  if fill !== nothing
+    p = sk_paint(fill)
+    Skia.sk_canvas_draw_path(ctx, path, p)
+    Skia.sk_paint_delete(p)
+  end
+  if stroke !== nothing
+    p = sk_paint(stroke, wide)
+    if dashed
+      dashes = Float32[6, 4]
+      eff = Skia.sk_path_effect_create_dash(dashes, Cint(2), 0f0)
+      Skia.sk_paint_set_path_effect(p, eff)
+      Skia.sk_path_effect_unref(eff)
+    end
+    Skia.sk_canvas_draw_path(ctx, path, p)
+    Skia.sk_paint_delete(p)
+  end
+  Skia.sk_path_delete(path)
+end
+
+draw_pill_badge(ctx, text::AbstractString, ax::Real, ay::Real, bounds::NTuple{4,Float64};
+                bg=RGBA(0.11, 0.12, 0.14, 0.90), fg=colorant"white", font_size::Real=11.0) = begin
+  isempty(text) && return
+  sf = skia_font(sans_font(), px(font_size), "Semibold")
+  tw = Float64(measure_text(sf, String(text))[1])
+  pw = tw + 14.0
+  ph = 21.0
+  bx = clamp(Float64(ax) + 12.0, bounds[1] + 8.0, max(bounds[1] + 8.0, bounds[1] + bounds[3] - pw - 8.0))
+  by = clamp(Float64(ay) - ph - 8.0, bounds[2] + 8.0, max(bounds[2] + 8.0, bounds[2] + bounds[4] - ph - 8.0))
+  draw_round_rect(ctx, bx, by, pw, ph, 6.0; fill=bg)
+  paint = sk_paint(fg)
+  blob = Skia.sk_textblob_make_from_string(String(text), sf.raw, Skia.SK_TEXT_ENCODING_UTF8)
+  if blob != C_NULL
+    Skia.sk_canvas_draw_text_blob(ctx, blob, Float32(bx + 7.0), Float32(by + 14.5), paint)
+    Skia.sk_textblob_unref(blob)
+  end
+  Skia.sk_paint_delete(paint)
+end
+
+draw_svg_image(ctx, img, src_w, src_h, dx, dy, dw, dh; alpha::UInt8=0xff) = begin
+  paint = Skia.sk_paint_new()
+  Skia.sk_paint_set_antialias(paint, true)
+  alpha < 0xff && Skia.sk_paint_set_color(paint, sk_color(RGBA(1.0, 1.0, 1.0, Float64(alpha) / 255.0)))
+  a = Ref(Skia.sk_rect_t(0f0, 0f0, Float32(src_w), Float32(src_h)))
+  b = Ref(Skia.sk_rect_t(Float32(dx), Float32(dy), Float32(dx + dw), Float32(dy + dh)))
+  Skia.sk_canvas_draw_image_rect(ctx, img, a, b, Ref(LINEAR_SAMPLING), paint, Skia.SRC_RECT_CONSTRAINT_FAST)
+  Skia.sk_paint_delete(paint)
+end
+
+# --- UI.jl SemanticUI interface ----------------------------------------------------------
+
+describe(::CircuitCanvas) = Box(width(grow=GrowType.Grow), height(grow=GrowType.Grow))
 
 cursor(c::CircuitCanvas) = begin
   c.panning !== nothing && return :hand
@@ -291,149 +362,145 @@ cursor(c::CircuitCanvas) = begin
   :arrow
 end
 
-draw_pill!(canvas, text::AbstractString, x::Float64, y::Float64, bg_col, fg_col) = begin
-  f = skia_font(sans_font(), 11.5f0)
-  tw = Float64(measure_text(f, String(text)))
-  pw = tw + 14.0
-  ph = 22.0
-  paint = Skia.sk_paint_new()
-  try
-    Skia.sk_paint_set_antialias(paint, true)
-    Skia.sk_paint_set_color(paint, sk_color(bg_col))
-    rr = Ref(Skia.sk_rect_t(Float32(x), Float32(y), Float32(x + pw), Float32(y + ph)))
-    Skia.sk_canvas_draw_round_rect(canvas, rr, 6f0, 6f0, paint)
-    Skia.sk_paint_set_color(paint, sk_color(fg_col))
-    bytes = Vector{UInt8}(codeunits(String(text)))
-    Skia.sk_canvas_draw_simple_text(canvas, pointer(bytes), Csize_t(length(bytes)),
-                                    Skia.UTF8_SK_TEXT_ENCODING, Float32(x + 7.0), Float32(y + 15.0), f, paint)
-  finally
-    Skia.sk_paint_delete(paint)
-  end
-  nothing
-end
-
-draw(c::CircuitCanvas, rect::ConcreteRect, canvas) = begin
-  bx = px_val(rect.x)
-  by = px_val(rect.y)
-  bw = px_val(rect.w)
-  bh = px_val(rect.h)
-  c.last_box = (bx, by, bw, bh)
-  (bw > 1.0 && bh > 1.0) || return nothing
-
+draw(ctx, size, ui::ConcreteRect, c::CircuitCanvas) = begin
+  box = (px_val(ui.left), px_val(ui.top), px_val(ui.width), px_val(ui.height))
+  c.last_box = box
+  (box[3] > 0.0 && box[4] > 0.0) || return nothing
   pal = palette()
-  bg = c.view_mode === :pcb ? colorant"rgb(12,14,18)" :
-       c.view_mode === :schematic ? colorant"rgb(245,241,237)" : surface_back()
 
-  with_clip(canvas, rect) do
-    paint = Skia.sk_paint_new()
-    try
-      Skia.sk_paint_set_antialias(paint, true)
-      Skia.sk_paint_set_color(paint, sk_color(bg))
-      Skia.sk_canvas_draw_rect(canvas, Ref(Skia.sk_rect_t(Float32(bx), Float32(by), Float32(bx + bw), Float32(by + bh))), paint)
+  with_clip(ctx, ui.left, ui.top, ui.width, ui.height) do
+    draw_round_rect(ctx, box[1], box[2], box[3], box[4], 0.0; fill=surface_back())
 
-      res = c.result
-      if res !== nothing
-        tr = svg_to_screen_transform(c, bx, by, bw, bh)
-        scale, ox, oy, _, _, vw, vh = tr
-        dw = vw * scale
-        dh = vh * scale
-        key = svg_image_key(c, res, dw, dh)
-        if key !== nothing
-          src = image_source(key)
-          if src !== nothing && src.raw != C_NULL
-            Skia.sk_paint_set_alphaf(paint, c.stale ? 0.55f0 : 1.0f0)
-            dst = Ref(Skia.sk_rect_t(Float32(ox), Float32(oy), Float32(ox + dw), Float32(oy + dh)))
-            Skia.sk_canvas_draw_image_rect(canvas, src.raw, C_NULL, dst, Ref(LINEAR_SAMPLING), paint,
-                                           Skia.STRICT_SK_SRC_RECT_CONSTRAINT)
-            Skia.sk_paint_set_alphaf(paint, 1.0f0)
-          end
-        end
-
-        _, _, mat = active_svg_and_box(res, c.view_mode)
-        if mat !== nothing
-          # Highlight hovered & selected components
-          for comp in res.components
-            is_sel = !isempty(c.selected_name) && comp.name == c.selected_name
-            is_hov = c.hover_comp !== nothing && comp.name == c.hover_comp.name
-            (is_sel || is_hov) || continue
-            r = comp_screen_rect(c, comp, mat, tr)
-            r === nothing && continue
-            rx, ry, rw, rh = r
-            pad = 3.0
-            rr = Ref(Skia.sk_rect_t(Float32(rx - pad), Float32(ry - pad), Float32(rx + rw + pad), Float32(ry + rh + pad)))
-            Skia.sk_paint_set_style(paint, Skia.FILL_SK_PAINT_STYLE)
-            Skia.sk_paint_set_color(paint, sk_color(is_sel ? RGBA(0.24, 0.54, 1.0, 0.22) : RGBA(0.24, 0.54, 1.0, 0.12)))
-            Skia.sk_canvas_draw_round_rect(canvas, rr, 4f0, 4f0, paint)
-            Skia.sk_paint_set_style(paint, Skia.STROKE_SK_PAINT_STYLE)
-            Skia.sk_paint_set_stroke_width(paint, is_sel ? 2.0f0 : 1.25f0)
-            Skia.sk_paint_set_color(paint, sk_color(is_sel ? colorant"rgb(66,148,255)" : RGBA(0.35, 0.65, 1.0, 0.85)))
-            Skia.sk_canvas_draw_round_rect(canvas, rr, 4f0, 4f0, paint)
-          end
-
-          # Live drag ghost + coordinate readout
-          d = c.drag
-          if d !== nothing && d.moved
-            r = comp_screen_rect(c, d.comp, mat, tr; override_pos=(d.cur_x, d.cur_y))
-            if r !== nothing
-              rx, ry, rw, rh = r
-              rr = Ref(Skia.sk_rect_t(Float32(rx - 2), Float32(ry - 2), Float32(rx + rw + 2), Float32(ry + rh + 2)))
-              Skia.sk_paint_set_style(paint, Skia.FILL_SK_PAINT_STYLE)
-              Skia.sk_paint_set_color(paint, sk_color(RGBA(0.22, 0.78, 0.52, 0.28)))
-              Skia.sk_canvas_draw_round_rect(canvas, rr, 4f0, 4f0, paint)
-              Skia.sk_paint_set_style(paint, Skia.STROKE_SK_PAINT_STYLE)
-              Skia.sk_paint_set_stroke_width(paint, 2.0f0)
-              Skia.sk_paint_set_color(paint, sk_color(colorant"rgb(52,211,153)"))
-              Skia.sk_canvas_draw_round_rect(canvas, rr, 4f0, 4f0, paint)
-              unit = d.mode === :pcb ? "mm" : ""
-              lbl = "$(d.comp.name)  ($(format_num(d.cur_x))$(unit), $(format_num(d.cur_y))$(unit))"
-              draw_pill!(canvas, lbl, clamp(rx, bx + 8, bx + bw - 180), max(by + 8, ry - 28.0),
-                         colorant"rgb(24,28,36)", colorant"rgb(240,244,248)")
-            end
-          elseif c.hover_comp !== nothing && c.panning === nothing
-            hc = c.hover_comp
-            parts = String[hc.name]
-            isempty(hc.value) || push!(parts, hc.value)
-            isempty(hc.footprint) || push!(parts, "($(hc.footprint))")
-            lbl = join(parts, " · ")
-            px_x = clamp(c.mouse_screen[1] + 12.0, bx + 8.0, bx + bw - 220.0)
-            px_y = clamp(c.mouse_screen[2] - 28.0, by + 8.0, by + bh - 30.0)
-            draw_pill!(canvas, lbl, px_x, px_y, RGBA(0.11, 0.13, 0.17, 0.92), colorant"rgb(240,244,248)")
-          end
-        end
+    res = c.result
+    if res === nothing
+      sf = skia_font(sans_font(), 13px, "")
+      msg = "Compiling circuit board…"
+      tw = Float64(measure_text(sf, msg)[1])
+      p = sk_paint(pal.dim)
+      blob = Skia.sk_textblob_make_from_string(msg, sf.raw, Skia.SK_TEXT_ENCODING_UTF8)
+      if blob != C_NULL
+        Skia.sk_canvas_draw_text_blob(ctx, blob, Float32(box[1] + (box[3] - tw) / 2.0), Float32(box[2] + box[4] / 2.0), p)
+        Skia.sk_textblob_unref(blob)
       end
-    finally
-      Skia.sk_paint_delete(paint)
+      Skia.sk_paint_delete(p)
+      return nothing
+    end
+
+    tr = svg_to_screen_transform(c, box[1], box[2], box[3], box[4])
+    scale, ox, oy, _, _, vw, vh = tr
+    dw = vw * scale
+    dh = vh * scale
+
+    key = svg_image_key(c, res, dw, dh)
+    if key !== nothing
+      src = image_source(key)
+      if src !== nothing && src.raw != C_NULL
+        draw_svg_image(ctx, src.raw, src.width, src.height, ox, oy, dw, dh;
+                       alpha=c.stale ? UInt8(140) : UInt8(255))
+      end
+    end
+
+    _, _, mat = active_svg_and_box(res, c.view_mode)
+    if mat !== nothing
+      hover_active = (window_of(c) === nothing || ishovered(c))
+      acc = pal.accent
+
+      for comp in res.components
+        is_sel = !isempty(c.selected_name) && comp.name == c.selected_name
+        is_hov = hover_active && c.drag === nothing && c.hover_comp !== nothing && comp.name == c.hover_comp.name
+        (is_sel || is_hov) || continue
+        r = comp_screen_rect(c, comp, mat, tr)
+        r === nothing && continue
+        rx, ry, rw, rh = r
+        pad = 3.0
+        draw_round_rect(ctx, rx - pad, ry - pad, rw + 2pad, rh + 2pad, 4.0;
+                        fill=RGBA(acc, is_sel ? 0.22 : 0.12),
+                        stroke=RGBA(acc, is_sel ? 0.95 : 0.72),
+                        wide=is_sel ? 2.0 : 1.4)
+      end
+
+      d = c.drag
+      if d !== nothing && d.moved
+        r = comp_screen_rect(c, d.comp, mat, tr; override_pos=(d.cur_x, d.cur_y))
+        if r !== nothing
+          rx, ry, rw, rh = r
+          draw_round_rect(ctx, rx - 2.0, ry - 2.0, rw + 4.0, rh + 4.0, 4.0;
+                          fill=RGBA(acc, 0.18),
+                          stroke=acc,
+                          wide=2.0,
+                          dashed=true)
+          unit = d.mode === :pcb ? "mm" : ""
+          lbl = "$(d.comp.name)  ($(format_num(d.cur_x))$(unit), $(format_num(d.cur_y))$(unit))"
+          draw_pill_badge(ctx, lbl, c.mouse_screen[1], c.mouse_screen[2], box; bg=acc, fg=colorant"white")
+        end
+      elseif hover_active && c.hover_comp !== nothing && c.panning === nothing
+        hc = c.hover_comp
+        parts = String[hc.name]
+        isempty(hc.value) || push!(parts, hc.value)
+        isempty(hc.footprint) || push!(parts, "($(hc.footprint))")
+        draw_pill_badge(ctx, join(parts, " · "), c.mouse_screen[1], c.mouse_screen[2], box)
+      end
     end
   end
   nothing
 end
 
-onmouse(c::CircuitCanvas, e::MouseMove) = begin
-  mx, my = Float64(e.x), Float64(e.y)
-  c.mouse_screen = (mx, my)
+# --- Pointer & scroll interaction --------------------------------------------------------
 
-  if c.panning !== nothing
-    sx, sy, ox, oy = c.panning
-    c.fit = false
-    c.pan_x = ox + (mx - sx)
-    c.pan_y = oy + (my - sy)
-    return handled
+pointer_down!(c::CircuitCanvas, sx::Float64, sy::Float64) = begin
+  c.mouse_screen = (sx, sy)
+  comp = hit_component(c, sx, sy)
+  now = time()
+  lt, lx, ly = c.last_click
+  is_double = (now - lt) < DOUBLE_CLICK_SEC && hypot(sx - lx, sy - ly) < 6.0
+  c.last_click = (now, sx, sy)
+
+  if comp !== nothing
+    c.selected_name = comp.name
+    c.on_select !== nothing && c.on_select(comp)
+    if is_double && comp.line > 0
+      c.on_jump_source !== nothing && c.on_jump_source(comp.line)
+      return true
+    end
+    if c.view_mode in (:pcb, :schematic) && can_move_component(c.source, comp)
+      ox = c.view_mode === :schematic ? comp.sch_x : comp.pcb_x
+      oy = c.view_mode === :schematic ? comp.sch_y : comp.pcb_y
+      c.drag = ComponentDrag(
+        comp = comp,
+        mode = c.view_mode,
+        orig_source = c.source,
+        orig_x = ox,
+        orig_y = oy,
+        cur_x = ox,
+        cur_y = oy,
+        start_screen = (sx, sy),
+      )
+    end
+    return true
   end
 
+  c.panning = (sx, sy, c.fit ? 0.0 : c.pan_x, c.fit ? 0.0 : c.pan_y, 0.0)
+  true
+end
+
+pointer_move!(c::CircuitCanvas, sx::Float64, sy::Float64; left_held::Bool=false, fine::Bool=false) = begin
+  c.mouse_screen = (sx, sy)
+
   if c.drag !== nothing
+    if !left_held
+      pointer_up!(c; fine=fine)
+      return true
+    end
     d = c.drag
     _, _, mat = active_svg_and_box(c.result, d.mode)
     if mat !== nothing
       bx, by, bw, bh = c.last_box
       tr = svg_to_screen_transform(c, bx, by, bw, bh)
       wx0, wy0 = screen_to_world(c, mat, d.start_screen[1], d.start_screen[2], tr)
-      wx1, wy1 = screen_to_world(c, mat, mx, my, tr)
-      fine = e.window !== nothing && hasproperty(e.window, :keys) && (Keys.shft in e.window.keys)
+      wx1, wy1 = screen_to_world(c, mat, sx, sy, tr)
       nx = snap_coord(d.orig_x + (wx1 - wx0); fine=fine)
       ny = snap_coord(d.orig_y + (wy1 - wy0); fine=fine)
-      if hypot(mx - d.start_screen[1], my - d.start_screen[2]) > 3.0
-        d.moved = true
-      end
+      hypot(sx - d.start_screen[1], sy - d.start_screen[2]) > 3.0 && (d.moved = true)
       d.cur_x = nx
       d.cur_y = ny
       if d.moved && time() - d.last_preview_at >= DRAG_PREVIEW_INTERVAL
@@ -447,63 +514,40 @@ onmouse(c::CircuitCanvas, e::MouseMove) = begin
         end
       end
     end
-    return handled
+    return true
   end
 
-  c.hover_comp = hit_component(c, mx, my)
-  handled
-end
-
-onkey(c::CircuitCanvas, e::KeyPress{Keys.mouse_left}) = begin
-  mx, my = c.mouse_screen
-  focus(c)
-  comp = hit_component(c, mx, my)
-  now = time()
-  lt, lx, ly = c.last_click
-  is_double = (now - lt) < DOUBLE_CLICK_SEC && hypot(mx - lx, my - ly) < 6.0
-  c.last_click = (now, mx, my)
-
-  if comp !== nothing
-    c.selected_name = comp.name
-    c.on_select !== nothing && c.on_select(comp)
-    if is_double && comp.line > 0
-      c.on_jump_source !== nothing && c.on_jump_source(comp.line)
-      return handled
-    end
-    if c.view_mode in (:pcb, :schematic) && can_move_component(c.source, comp)
-      ox = c.view_mode === :schematic ? comp.sch_x : comp.pcb_x
-      oy = c.view_mode === :schematic ? comp.sch_y : comp.pcb_y
-      c.drag = ComponentDrag(
-        comp = comp,
-        mode = c.view_mode,
-        orig_source = c.source,
-        orig_x = ox,
-        orig_y = oy,
-        cur_x = ox,
-        cur_y = oy,
-        start_screen = (mx, my),
-      )
-    end
-    return handled
-  end
-
-  # Background click clears selection and begins panning
-  c.selected_name = ""
-  c.on_select !== nothing && c.on_select(nothing)
-  c.panning = (mx, my, c.fit ? 0.0 : c.pan_x, c.fit ? 0.0 : c.pan_y)
-  handled
-end
-
-onkey(c::CircuitCanvas, e::KeyRelease{Keys.mouse_left}) = begin
   if c.panning !== nothing
-    c.panning = nothing
-    return handled
+    if !left_held
+      c.panning = nothing
+      return true
+    end
+    x0, y0, px0, py0, max_d = c.panning
+    new_max = max(max_d, hypot(sx - x0, sy - y0))
+    c.panning = (x0, y0, px0, py0, new_max)
+    if new_max >= 4.0
+      c.fit = false
+      c.pan_x = px0 + (sx - x0)
+      c.pan_y = py0 + (sy - y0)
+    end
+    return true
+  end
+
+  c.hover_comp = hit_component(c, sx, sy)
+  false
+end
+
+pointer_up!(c::CircuitCanvas; fine::Bool=false) = begin
+  pan = c.panning
+  c.panning = nothing
+  if pan !== nothing && pan[5] < 4.0
+    c.selected_name = ""
+    c.on_select !== nothing && c.on_select(nothing)
   end
   if c.drag !== nothing
     d = c.drag
     c.drag = nothing
     if d.moved
-      fine = e.window !== nothing && hasproperty(e.window, :keys) && (Keys.shft in e.window.keys)
       new_src = d.mode === :schematic ?
         rewrite_component_sch_pos(d.orig_source, d.comp, d.cur_x, d.cur_y; fine=fine) :
         rewrite_component_pcb_pos(d.orig_source, d.comp, d.cur_x, d.cur_y; fine=fine)
@@ -511,39 +555,50 @@ onkey(c::CircuitCanvas, e::KeyRelease{Keys.mouse_left}) = begin
         c.on_drag_commit !== nothing && c.on_drag_commit(new_src)
       end
     end
-    return handled
   end
   nothing
 end
 
-onkey(c::CircuitCanvas, e::KeyPress{Keys.mouse_middle}) = begin
-  mx, my = c.mouse_screen
-  c.panning = (mx, my, c.fit ? 0.0 : c.pan_x, c.fit ? 0.0 : c.pan_y)
+onkey(c::CircuitCanvas, ev::KeyPress{Keys.mouse_left}) = begin
+  focus(c)
+  sx, sy = px_val(ev.window.mouse[1]), px_val(ev.window.mouse[2])
+  pointer_down!(c, sx, sy)
   handled
 end
 
-onkey(c::CircuitCanvas, ::KeyRelease{Keys.mouse_middle}) = begin
-  c.panning = nothing
+onkey(c::CircuitCanvas, ev::KeyRelease{Keys.mouse_left}) = begin
+  fine = Keys.shft in ev.window.keys
+  pointer_up!(c; fine=fine)
   handled
 end
 
-onscroll(c::CircuitCanvas, e::MouseScroll) = begin
-  has_cmd = e.window !== nothing && hasproperty(e.window, :keys) && (Keys.cmd in e.window.keys)
-  # In embedded Markdown blocks (not fullscreen), let plain scroll scroll the page unless ⌘ is held
-  if c.block_mode && !c.full && !has_cmd
-    return nothing
+onmouse(c::CircuitCanvas, ev::MouseMove) = begin
+  sx, sy = px_val(ev.position[1]), px_val(ev.position[2])
+  left_held = Keys.mouse_left in ev.window.keys
+  fine = Keys.shft in ev.window.keys
+  pointer_move!(c, sx, sy; left_held=left_held, fine=fine) ? handled : nothing
+end
+
+onscroll(c::CircuitCanvas, ev::MouseScroll) = begin
+  w = ev.window
+  cmd = Keys.cmd in w.keys
+  dx, dy = px_val(ev.delta[1]), px_val(ev.delta[2])
+  if cmd
+    zoom_at!(c, exp(dy / 10.0), px_val(w.mouse[1]), px_val(w.mouse[2]))
+    return handled
   end
-  dy = Float64(e.y)
-  abs(dy) < 1e-6 && return handled
-  factor = exp(clamp(dy, -8.0, 8.0) * 0.08)
-  zoom_at!(c, factor, c.mouse_screen[1], c.mouse_screen[2])
+  (c.block_mode && !c.full) && return nothing
+  c.pan_x += 30.0 * dx
+  c.pan_y += 30.0 * dy
+  c.fit = false
   handled
 end
 
-onpinch(c::CircuitCanvas, e::Pinch) = begin
-  factor = exp(clamp(Float64(e.scale), -0.5, 0.5))
-  zoom_at!(c, factor, c.mouse_screen[1], c.mouse_screen[2])
+onpinch(c::CircuitCanvas, ev::Pinch) = begin
+  w = ev.window
+  zoom_at!(c, ev.scale, px_val(w.mouse[1]), px_val(w.mouse[2]))
   handled
 end
 
-export CircuitCanvas, svg_cache_dir, fit_view!, zoom_at!, set_canvas_result!, set_canvas_mode!
+export CircuitCanvas, svg_cache_dir, fit_view!, zoom_at!, set_canvas_result!, set_canvas_mode!,
+       pointer_down!, pointer_move!, pointer_up!
