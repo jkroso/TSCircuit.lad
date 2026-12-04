@@ -61,6 +61,21 @@ rasterize_svg(path::AbstractString, side::Integer) = begin
   try ladder().picture(String(path), Int(side)) catch; nothing end
 end
 
+parse_svg(svg::AbstractString) = begin
+  (has_ladder() && !isempty(svg)) || return nothing
+  L = ladder()
+  isdefined(L, :parse_svg) || return nothing
+  try L.parse_svg(String(svg)) catch; nothing end
+end
+
+draw_svg(ctx, parsed, x, y, w, h; alpha::Real=1.0) = begin
+  (has_ladder() && parsed !== nothing) || return false
+  L = ladder()
+  isdefined(L, :draw_svg) || return false
+  L.draw_svg(ctx, parsed, x, y, w, h; alpha=alpha)
+  true
+end
+
 forget_svg!(key::AbstractString) = begin
   isempty(key) && return nothing
   if has_ladder()
@@ -165,6 +180,7 @@ end
 
 export LADDER, set_ladder!, has_ladder, ladder, FALLBACK_PALETTE,
        palette, dark_theme, surface_back, sans_font, mono_font, ui_label,
-       host_editor, rasterize_svg, forget_svg!, notify_news!, notify_toast!, notify_untoast!,
+       host_editor, rasterize_svg, forget_svg!, parse_svg, draw_svg,
+       notify_news!, notify_toast!, notify_untoast!,
        choose_save_path, save_host_page!, toggle_fullscreen!, export_png_fallback,
        code_input, input_code, set_input_code!

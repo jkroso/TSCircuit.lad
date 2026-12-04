@@ -453,8 +453,12 @@ target_ma = 10mA
         surf = K.Skia.sk_surface_make_raster_n32_premul(pointer_from_objref(info), C_NULL)
         @test surf != C_NULL
         ctx = K.Skia.sk_surface_get_canvas(surf)
-        ui = K.ConcreteRect(K.px(0), K.px(0), K.px(320), K.px(200))
+        K.Skia.sk_canvas_clear(ctx, UInt32(0))
+        ui = K.ConcreteRect(top=K.px(0), left=K.px(0), width=K.px(320), height=K.px(200))
         K.draw(ctx, (K.px(320), K.px(200)), ui, v.canvas)
+        img = K.Skia.sk_surface_make_image_snapshot(surf)
+        @test img != C_NULL
+        K.Skia.sk_image_unref(img)
         K.Skia.sk_surface_unref(surf)
       end
       @test length(v.canvas.svg_cache) >= 2
@@ -524,6 +528,26 @@ target_ma = 10mA
       @test wait_for(() -> compiled() && c1().pcb_rotation ≈ 45; on_tick=tick)
       D.frames()
       @test rotate.value_text == "π/4*rad"
+
+      # ⌘Return shows what the code comes to after it, cut to the room the code leaves on its line
+      K.RUN_WAIT[] = Inf
+      tall = K.rect(rotate.code_box).height
+      D.click(rotate.code_box)
+      D.key(Keys.a, Keys.cmd)
+      D.typed("45dgr")
+      D.key(Keys.enter, Keys.cmd)
+      D.frames()
+      box = parentmodule(typeof(rotate.code_box)).code_outcome!(rotate.code_box)
+      @test box !== nothing && startswith(box.brief, "UndefVarError")
+      @test endswith(box.shown, "…")
+      @test K.rect(rotate.code_box).height == tall   # the code is still on one line
+      right(r) = r.left + r.width
+      @test right(K.rect(box)) <= right(K.rect(rotate.code_box)) + 0.5
+      # A degree has the name tscircuit gives it too
+      D.key(Keys.a, Keys.cmd)
+      D.typed("45deg")
+      D.key(Keys.enter)
+      @test occursin("pcbRotation=\"45deg\"", v.source)
 
       # One amount goes in as tscircuit writes it, and a sum goes in a comment
       act!(v, (:prop, :rotation, "22.5°"))

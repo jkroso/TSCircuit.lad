@@ -297,52 +297,8 @@ async function evaluateToCircuitJson(rawSource, props = {}) {
   return circuit.getCircuitJson();
 }
 
-/**
- * Normalize circuit-to-svg output so macOS CoreSVG (NSImage) and browsers render identically:
- * - Replace `fill="transparent"` with `fill="none"` (CoreSVG draws `transparent` as opaque dark grey)
- * - Split `paint-order="stroke"` text into a stroke-only halo `<text>` behind a crisp fill-only `<text>`
- * - Bake `dominant-baseline` vertical offsets into numeric `y` (CoreSVG ignores `dominant-baseline`)
- */
-function normalizeSvgForRaster(svg) {
-  if (!svg || typeof svg !== "string") return svg;
-  let out = svg.replace(/(\s)fill="transparent"/gi, '$1fill="none"');
-  out = out.replace(/<text\b([^>]*\bpaint-order="stroke"[^>]*)>([\s\S]*?)<\/text>/gi, (_, attrs, inner) => {
-    const clean = attrs.replace(/\s*\bpaint-order="[^"]*"/gi, "");
-    const haloAttrs = clean.replace(/(\s)fill="[^"]*"/gi, '$1fill="none"');
-    const fgAttrs = clean
-      .replace(/\s*\bstroke="[^"]*"/gi, "")
-      .replace(/\s*\bstroke-width="[^"]*"/gi, "");
-    return `<text${haloAttrs}>${inner}</text><text${fgAttrs}>${inner}</text>`;
-  });
-  out = out.replace(/<text\b([^>]*\bdominant-baseline="([^"]+)"[^>]*)>/gi, (_, attrs, dbRaw) => {
-    const db = dbRaw.toLowerCase().trim();
-    const factor =
-      db === "central" || db === "middle"
-        ? 0.35
-        : db === "hanging" || db === "text-before-edge" || db === "text-top"
-          ? 0.8
-          : db === "ideographic"
-            ? -0.15
-            : 0.0;
-    let next = attrs.replace(/\s*\bdominant-baseline="[^"]*"/gi, "");
-    if (factor !== 0.0) {
-      const fsMatch = next.match(/(?:\s)font-size="([0-9.]+)/i);
-      const fontSize = fsMatch ? Number(fsMatch[1]) : 14;
-      if (Number.isFinite(fontSize) && fontSize > 0) {
-        next = next.replace(/(\s)y="([-+]?[0-9.]+)"/i, (m, sp, yStr) => {
-          const y = Number(yStr);
-          return Number.isFinite(y) ? `${sp}y="${(y + factor * fontSize).toFixed(4)}"` : m;
-        });
-      }
-    }
-    return `<text${next}>`;
-  });
-  return out;
-}
-
-function ensureSvgViewBox(rawSvg) {
-  if (!rawSvg || typeof rawSvg !== "string") return { svg: "", viewBox: [0, 0, 800, 600] };
-  const svg = normalizeSvgForRaster(rawSvg);
+function ensureSvgViewBox(svg) {
+  if (!svg || typeof svg !== "string") return { svg: "", viewBox: [0, 0, 800, 600] };
   const tagMatch = svg.match(/<svg\b[^>]*>/i);
   if (!tagMatch) return { svg, viewBox: [0, 0, 800, 600] };
   const tag = tagMatch[0];

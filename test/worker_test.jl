@@ -88,11 +88,6 @@ try
     # Subsequent valid compile succeeds on same warm worker
     good = Engine.compile_sync(BARE_JSX)
     @test good.ok
-    # CoreSVG-safe normalization: no fill="transparent", paint-order="stroke", or dominant-baseline left
-    @test !occursin("fill=\"transparent\"", good.schematic_svg)
-    @test !occursin("paint-order=\"stroke\"", good.schematic_svg)
-    @test !occursin("dominant-baseline=", good.schematic_svg)
-    @test !occursin("dominant-baseline=", good.pcb_svg)
   end
 
   @testset "3D GLB & file exports" begin

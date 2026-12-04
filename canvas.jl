@@ -1,16 +1,15 @@
 @use "github.com/jkroso/Prospects.jl" @def
 @use "github.com/jkroso/MiniFB.jl" KeyPress KeyRelease MouseMove Keys onkey onmouse onscroll
 @use "github.com/jkroso/MiniFB.jl/skia" sk_color measure_text
-@use "github.com/jkroso/UI.jl" Box SemanticUI ConcreteRect GrowType width height px describe draw focus handled window_of ishovered cursor with_clip image_source skia_font onpinch MouseScroll Pinch
+@use "github.com/jkroso/UI.jl" Box SemanticUI ConcreteRect GrowType width height px describe draw focus handled window_of ishovered cursor with_clip skia_font onpinch MouseScroll Pinch
 @use Skia
 @use SHA: sha256
 @use Colors: @colorant_str, RGBA
 @use "./model" ComponentInfo CircuitResult
 @use "./source_edit" can_move_component rewrite_component_pcb_pos rewrite_component_sch_pos snap_coord format_num
-@use "./host" palette surface_back sans_font rasterize_svg forget_svg!
+@use "./host" palette surface_back sans_font parse_svg draw_svg
 
 svg_cache_dir() = joinpath(tempdir(), "tscircuit_ladder_svg")
-const SVG_BUCKETS = (1000, 1600, 2400, 3200)
 const MAX_SVG_CACHE = 12
 const FIT_PADDING = 20.0
 const MIN_ZOOM = 0.2
@@ -18,11 +17,6 @@ const MAX_ZOOM = 16.0
 const DOUBLE_CLICK_SEC = 0.35
 const DRAG_PREVIEW_INTERVAL = 0.08
 const HIT_MIN_PX = 12.0
-
-const LINEAR_SAMPLING = Skia.sk_sampling_options_t(
-  0, false, Skia.sk_cubic_resampler_t(0f0, 0f0),
-  Skia.SK_FILTER_MODE_LINEAR, Skia.SK_MIPMAP_MODE_NONE,
-)
 
 px_val(v) = Float64(convert(px, v).value)
 px_val(v::Real) = Float64(v)
@@ -63,25 +57,15 @@ end
   drag::Union{Nothing,ComponentDrag} = nothing
   panning::Any = nothing
   last_click::NTuple{3,Float64} = (0.0, 0.0, 0.0)
-  svg_file_key::String = ""
-  svg_file_path::String = ""
-  svg_files::Vector{String} = String[]
-  svg_keys::Vector{String} = String[]
+  svg_cache::Dict{String,Any} = Dict{String,Any}()
+  svg_cache_order::Vector{String} = String[]
   on_select::Any = nothing
   on_jump_source::Any = nothing
   on_drag_preview::Any = nothing
   on_drag_commit::Any = nothing
 end
 
-# --- SVG rasterization cache -------------------------------------------------------------
-
-bucket_side(req_px::Real) = begin
-  r = Float64(req_px)
-  for b in SVG_BUCKETS
-    r <= b && return b
-  end
-  SVG_BUCKETS[end]
-end
+# --- Vector SVG parse cache --------------------------------------------------------------
 
 touch_lru!(list::Vector{String}, item::String, max_size::Int, on_evict) = begin
   idx = findfirst(==(item), list)
@@ -105,35 +89,19 @@ active_svg_and_box(res::Union{Nothing,CircuitResult}, mode::Symbol) = begin
   end
 end
 
-ensure_svg_file!(c::CircuitCanvas, res::CircuitResult) = begin
+parsed_svg_for(c::CircuitCanvas, res::CircuitResult) = begin
   svg, _, _ = active_svg_and_box(res, c.view_mode)
-  isempty(svg) && return ""
+  isempty(svg) && return nothing
   h = (isempty(res.source_hash) ? bytes2hex(sha256(svg)) : res.source_hash) * ":" * String(c.view_mode)
-  c.svg_file_key == h && isfile(c.svg_file_path) && return c.svg_file_path
-  dir = svg_cache_dir()
-  mkpath(dir)
-  tag = first(bytes2hex(sha256(h)), 16)
-  path = joinpath(dir, "circuit_$(string(objectid(c), base=16))_$(tag).svg")
-  if !isfile(path)
-    tmp = path * ".tmp.$(getpid())"
-    write(tmp, svg)
-    mv(tmp, path; force=true)
+  if haskey(c.svg_cache, h)
+    touch_lru!(c.svg_cache_order, h, MAX_SVG_CACHE, old -> delete!(c.svg_cache, old))
+    return c.svg_cache[h]
   end
-  touch_lru!(c.svg_files, path, MAX_SVG_CACHE, old -> rm(old; force=true))
-  c.svg_file_key = h
-  c.svg_file_path = path
-  path
-end
-
-svg_image_key(c::CircuitCanvas, res::CircuitResult, w_px::Real, h_px::Real) = begin
-  path = ensure_svg_file!(c, res)
-  isempty(path) && return nothing
-  z = c.fit ? 1.0 : c.zoom
-  side = bucket_side(max(Float64(w_px), Float64(h_px)) * z * 2.0)
-  key = rasterize_svg(path, side)
-  key === nothing && return nothing
-  touch_lru!(c.svg_keys, String(key), MAX_SVG_CACHE, forget_svg!)
-  key
+  parsed = parse_svg(svg)
+  parsed === nothing && return nothing
+  c.svg_cache[h] = parsed
+  touch_lru!(c.svg_cache_order, h, MAX_SVG_CACHE, old -> delete!(c.svg_cache, old))
+  parsed
 end
 
 set_canvas_result!(c::CircuitCanvas, res::Union{Nothing,CircuitResult}; stale::Bool=false) = begin
@@ -344,16 +312,6 @@ draw_pill_badge(ctx, text::AbstractString, ax::Real, ay::Real, bounds::NTuple{4,
   Skia.sk_paint_delete(paint)
 end
 
-draw_svg_image(ctx, img, src_w, src_h, dx, dy, dw, dh; alpha::UInt8=0xff) = begin
-  paint = Skia.sk_paint_new()
-  Skia.sk_paint_set_antialias(paint, true)
-  alpha < 0xff && Skia.sk_paint_set_color(paint, sk_color(RGBA(1.0, 1.0, 1.0, Float64(alpha) / 255.0)))
-  a = Ref(Skia.sk_rect_t(0f0, 0f0, Float32(src_w), Float32(src_h)))
-  b = Ref(Skia.sk_rect_t(Float32(dx), Float32(dy), Float32(dx + dw), Float32(dy + dh)))
-  Skia.sk_canvas_draw_image_rect(ctx, img, a, b, Ref(LINEAR_SAMPLING), paint, Skia.SRC_RECT_CONSTRAINT_FAST)
-  Skia.sk_paint_delete(paint)
-end
-
 # --- UI.jl SemanticUI interface ----------------------------------------------------------
 
 describe(::CircuitCanvas) = Box(width(grow=GrowType.Grow), height(grow=GrowType.Grow))
@@ -394,13 +352,9 @@ draw(ctx, size, ui::ConcreteRect, c::CircuitCanvas) = begin
     dw = vw * scale
     dh = vh * scale
 
-    key = svg_image_key(c, res, dw, dh)
-    if key !== nothing
-      src = image_source(key)
-      if src !== nothing && src.raw != C_NULL
-        draw_svg_image(ctx, src.raw, src.width, src.height, ox, oy, dw, dh;
-                       alpha=c.stale ? UInt8(140) : UInt8(255))
-      end
+    parsed = parsed_svg_for(c, res)
+    if parsed !== nothing
+      draw_svg(ctx, parsed, ox, oy, dw, dh; alpha=c.stale ? 0.55 : 1.0)
     end
 
     _, _, mat = active_svg_and_box(res, c.view_mode)
