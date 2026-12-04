@@ -1,0 +1,275 @@
+# End-to-end integration tests for TSCircuit.lad inside Ladder.
+# Run with:
+#   KIP_FROZEN=1 julia -O0 --threads=2,1 --project=/Users/jake/Desktop/JuliaLang/Ladder /Users/jake/Desktop/JuliaLang/TSCircuit.lad/test/integration_test.jl
+
+@use Test: @test, @testset
+@use "github.com/jkroso/URI.jl/FS" => FS
+@use "/Users/jake/Desktop/JuliaLang/Ladder/main" => K
+@use "/Users/jake/Desktop/JuliaLang/Ladder/app/ext_cache" ext_cache_ready ext_graph write_ext_wrapper
+@use "../main" => TSCircuit
+@use "../engine" => CircuitEngine
+@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks!
+@use "../inspector" apply_property_edit PropField
+
+const TSCIRCUIT_DIR = normpath(joinpath(@__DIR__, ".."))
+
+function wait_for(pred::Function; timeout::Real=25.0, step::Real=0.02, on_tick::Function=() -> nothing)
+  deadline = time() + timeout
+  while time() < deadline
+    on_tick()
+    pred() && return true
+    sleep(step)
+  end
+  on_tick()
+  pred()
+end
+
+try
+  @testset "lazy startup & idempotent registration" begin
+    TSCircuit.stop_worker!()
+    @test !TSCircuit.running()
+
+    TSCircuit.start(K)
+    @test !TSCircuit.running()
+
+    TSCircuit.start(K)
+    @test !TSCircuit.running()
+
+    @test haskey(K.BLOCKS, "tscircuit") && K.BLOCKS["tscircuit"] === TSCircuit.CircuitView
+    @test haskey(K.BLOCKS, "circuit") && K.BLOCKS["circuit"] === TSCircuit.CircuitView
+    @test haskey(K.EACH_FRAME, :tscircuit)
+    @test haskey(K.AT_QUIT, :tscircuit)
+    @test haskey(K.COMMANDS, :export_circuit)
+    @test haskey(K.COMMANDS, :check_circuit)
+    @test haskey(K.COMMANDS, :new_circuit_board)
+    @test haskey(K.COMMANDS, :install_tscircuit_compiler)
+  end
+
+  @testset "ext_cache compatibility (precompile-safe, zero @use splats)" begin
+    @test ext_cache_ready(TSCIRCUIT_DIR) == true
+    g = ext_graph(TSCIRCUIT_DIR)
+    @test g !== nothing
+    i_host = findfirst(p -> endswith(p, "host.jl"), g.order)
+    i_view = findfirst(p -> endswith(p, "view.jl"), g.order)
+    i_main = findfirst(p -> endswith(p, "main.jl"), g.order)
+    @test i_host !== nothing && i_view !== nothing && i_main !== nothing
+    @test i_host < i_view < i_main
+
+    wdir = mktempdir()
+    try
+      pkg_id = Base.PkgId(Base.UUID("22222222-3333-4444-8555-666666666666"), "LadExt_TSCircuit_test")
+      src_path = write_ext_wrapper(wdir, pkg_id, g, K)
+      @test isfile(src_path)
+      @test isfile(joinpath(wdir, "Project.toml"))
+      ast = Meta.parseall(read(src_path, String); filename=src_path)
+      @test ast isa Expr
+    finally
+      rm(wdir; recursive=true, force=true)
+    end
+  end
+
+  @testset "syntax highlighting" begin
+    parts(line, lang) = [t.text => t.kind for t in K.tokens(line, lang) if !(t.kind == :plain && all(isspace, t.text))]
+    toks = parts("export default () => (<board width=\"30mm\"><resistor footprint=\"0402\" /></board>) // led", "tscircuit")
+    @test ("export" => :keyword) in toks
+    @test ("board" => :keyword) in toks
+    @test ("resistor" => :keyword) in toks
+    @test ("// led" => :comment) in toks
+  end
+
+  @testset ".circuit.tsx & .tscircuit file hooks (plain .tsx untouched)" begin
+    dir = mktempdir()
+    try
+      plain_tsx = joinpath(dir, "App.tsx")
+      write(plain_tsx, "export default () => <div>Hello</div>\n")
+      o_plain = FS.File(plain_tsx)
+      @test !TSCircuit.is_circuit_file(o_plain)
+      @test K.has_file_view(o_plain) == false
+      @test K.look(plain_tsx).view != :file
+
+      circuit_path = joinpath(dir, "blinky.circuit.tsx")
+      write(circuit_path, TSCircuit.starter_circuit("Blinky"))
+      o = FS.File(circuit_path)
+      @test TSCircuit.is_circuit_file(o)
+      @test K.has_file_view(o) == true
+      @test K.file_view_label(o) == "the circuit board for the file"
+      @test K.entry_icon(o) == "cpu"
+      @test K.look(circuit_path).view == :file
+      @test K.file_views(K.Buffer(path=circuit_path, view=:file)) == K.FILE_VIEWS
+
+      e = K.build_editor(circuit_path)
+      @test e.buf.view == :file
+      doc = K.node!(K.Document, e, :document)
+      @test K.levels(doc)[4] == "the circuit board for the file"
+      @test K.page_covers(e, o) == true
+
+      v = K.page_view(e, o)
+      @test v isa TSCircuit.CircuitView
+      @test !v.block_mode
+      @test !K.page_edited(e, o)
+
+      ok = wait_for(() -> v.result !== nothing && v.result.ok && v.result_version > 0;
+                    on_tick=() -> K.EACH_FRAME[:tscircuit](e))
+      @test ok
+      @test v.result.board !== nothing
+      @test v.result.board.width ≈ 36.0 atol=0.1
+      @test length(v.result.components) == 4
+
+      # Breadcrumb preview
+      notes = String[]
+      crumb = K.Breadcrumb()
+      prev_node = K.peek(crumb, circuit_path, ".tsx", w -> push!(notes, w))
+      @test prev_node !== nothing
+      @test !isempty(notes)
+      @test occursin("mm", notes[1])
+      @test occursin("parts", notes[1])
+
+      # Dirty edit -> step down :file -> :text saves edit
+      edited_src = replace(v.source, "width = 36," => "width = 44,")
+      set_source!(v, edited_src; immediate=false, from_disk=false)
+      @test K.page_edited(e, o) == true
+
+      K.file_level!(e, :text)
+      @test e.buf.view == :text
+      @test !K.page_edited(e, o)
+      @test occursin("width = 44,", read(circuit_path, String))
+
+      # Edit in :text -> step back up :text -> :file reloads & recompiles
+      idx = findfirst(l -> occursin("width = 44,", l), e.buf.lines)
+      @test idx !== nothing
+      e.buf.lines[idx] = replace(e.buf.lines[idx], "width = 44," => "width = 48,")
+      e.buf.version += 1
+      prev_ver = v.result_version
+
+      K.file_level!(e, :file)
+      @test e.buf.view == :file
+      reloaded = wait_for(() -> v.result_version > prev_ver && v.result !== nothing && v.result.ok;
+                          on_tick=() -> K.EACH_FRAME[:tscircuit](e))
+      @test reloaded
+      @test v.result.board.width ≈ 48.0 atol=0.1
+
+      # Lazy 3D GLB on switching to :view3d
+      @test v.glb_bytes === nothing
+      set_mode!(v, :view3d)
+      got3d = wait_for(() -> v.glb_bytes !== nothing && length(v.glb_bytes) > 500;
+                       on_tick=() -> K.EACH_FRAME[:tscircuit](e))
+      @test got3d
+      @test v.glb_bytes[1:4] == Vector{UInt8}("glTF")
+
+      # ArchLang-style UI describe + Ladder components (ribbon, browser, bottom views, right properties with code_field)
+      set_mode!(v, :pcb)
+      @test browsing(v) == true
+      ui_node = K.describe(v)
+      @test ui_node !== nothing
+      @test haskey(v.parts, (:card, :ribbon))
+      @test haskey(v.parts, (:card, :browser))
+      @test haskey(v.parts, (:card, :views))
+
+      # Select a component -> opens right Properties panel with Ladder code_field inputs
+      act!(v, (:select, :component, "R1"))
+      @test v.drawer === :properties
+      @test v.selected_kind === :component && v.selected_id == "R1"
+      ui_sel = K.describe(v)
+      @test ui_sel !== nothing
+      @test haskey(v.parts, (:card, :side))
+      # Verify Ladder's native CodeField was wired into the inspector's PCB X field
+      pcb_x_field = get(v.parts, (:pfield, ((:component, "R1"), :pcb_x)), nothing)
+      @test pcb_x_field isa PropField
+      @test pcb_x_field.code_box !== nothing
+
+      # Apply inspector edit (rotation + board size + param default)
+      act!(v, (:prop, :rotation, 90))
+      @test occursin("pcbRotation={90}", v.source)
+      act!(v, (:select, :param, "width"))
+      act!(v, (:prop, :default_value, "54"))
+      @test occursin("width = 54,", v.source)
+      act!(v, :close_properties)
+      @test v.drawer === :none
+    finally
+      rm(dir; recursive=true, force=true)
+    end
+  end
+
+  @testset "Markdown ```tscircuit block: live sheet parameters, block_names, BOM table & HTML" begin
+    dir = mktempdir()
+    try
+      md_path = joinpath(dir, "hardware.md")
+      write(md_path, """
+      # Parametric LED Bar
+
+      ```sheet
+      width = 52
+      leds = 3
+      ```
+
+      ```tscircuit
+      export default ({ width = 30, leds = 1 }: { width?: number; leds?: number }) => (
+        <board width={width} height={20} title="LED Bar">
+          {Array.from({ length: leds }, (_, i) => (
+            <group key={i} pcbX={-10 + i * 10}>
+              <resistor name={`R\${i + 1}`} resistance="470ohm" footprint="0402" pcbY={-3} schX={-3 + i * 4} schY={2} />
+              <led name={`D\${i + 1}`} color="green" footprint="0603" pcbY={3} schX={-3 + i * 4} schY={-2} />
+              <trace from={`.R\${i + 1} > .pin1`} to={`.D\${i + 1} > .pin1`} />
+            </group>
+          ))}
+        </board>
+      )
+      ```
+      """)
+
+      e = K.build_editor(md_path)
+      # Find the tscircuit fence and instantiate its block view
+      fence_i = findfirst(l -> strip(l) == "```tscircuit", e.buf.lines)
+      @test fence_i !== nothing
+      fence_t = findnext(l -> strip(l) == "```", e.buf.lines, fence_i + 1)
+      @test fence_t !== nothing
+
+      v = K.block_make(TSCircuit.CircuitView, 1)
+      v.first = fence_i
+      v.last = fence_t
+      setfield!(v, :parent, e)
+      e.nodes[(:block, "tscircuit", md_path, 1)] = v
+      reg = get!(e.nodes, :block_registry, Any[])
+      push!(reg, ("tscircuit", md_path, v))
+
+      K.reread!(v, e.buf.lines[fence_i+1:fence_t-1])
+
+      ok = wait_for(() -> v.result !== nothing && v.result.ok && v.result_version > 0;
+                    on_tick=() -> K.block_tick!(v))
+      @test ok
+      # Sheet parameters (width=52, leds=3) were bound automatically into TSX props!
+      @test v.page_props["width"] == 52
+      @test v.page_props["leds"] == 3
+      @test v.result.board.width ≈ 52.0 atol=0.1
+      @test length(v.result.components) == 6
+
+      # block_names exposes led_bar NamedTuple
+      bnames = K.block_names(TSCircuit.CircuitView, e, e.buf.lines[fence_i+1:fence_t-1], 1)
+      @test length(bnames) == 1
+      @test bnames[1][1] == "led_bar"
+      @test occursin("width = 52mm", bnames[1][2])
+      @test occursin("parts = 6", bnames[1][2])
+
+      # block_tables! exposes live BOM table
+      tables = Any[]
+      K.block_tables!(TSCircuit.CircuitView, e, fence_i, fence_t, "Parametric LED Bar", tables)
+      @test length(tables) == 1
+      @test tables[1].rows[1] == ["Designator", "Type", "Value", "Footprint", "Layer", "PCB X", "PCB Y"]
+      @test length(tables[1].rows) == 7  # header + 6 components
+
+      # block_html embeds SVG
+      html = K.block_html(e, v)
+      @test occursin("<div class=\"tscircuit-board\">", html)
+      @test occursin("<svg", html)
+    finally
+      rm(dir; recursive=true, force=true)
+    end
+  end
+
+  @testset "AT_QUIT cleanly stops worker" begin
+    K.AT_QUIT[:tscircuit]()
+    @test !TSCircuit.running()
+  end
+finally
+  TSCircuit.stop_worker!()
+end
