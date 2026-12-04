@@ -336,6 +336,77 @@ try
     @test all(r -> !r.failed && !isempty(r.text), sheet2_res)
   end
 
+  @testset "bidirectional sheet & inline-sum parameter editing" begin
+    dir = mktempdir()
+    try
+      md_path = joinpath(dir, "led_bar.md")
+      cp(joinpath(TSCIRCUIT_DIR, "examples", "led_bar.md"), md_path)
+      e = K.build_editor(md_path)
+
+      fence_i = findfirst(l -> strip(l) == "```tscircuit", e.buf.lines)
+      fence_t = findnext(l -> strip(l) == "```", e.buf.lines, fence_i + 1)
+      v = K.block_make(TSCircuit.CircuitView, 1)
+      v.first = fence_i
+      v.last = fence_t
+      setfield!(v, :parent, e)
+      e.nodes[(:block, "tscircuit", md_path, 1)] = v
+      push!(get!(e.nodes, :block_registry, Any[]), ("tscircuit", md_path, v))
+
+      K.reread!(v, e.buf.lines[fence_i+1:fence_t-1])
+      @test wait_for(() -> v.result !== nothing && v.result.ok && v.result_version > 0;
+                     on_tick=() -> K.block_tick!(v))
+
+      # Raw sheet expression captured for formula row `width = 18mm + leds * pitch`
+      @test v.page_prop_exprs["width"] == "18mm + leds * pitch"
+      @test v.page_prop_exprs["height"] == "22mm"
+
+      # Selecting a sheet-bound parameter shows an editable Ladder code_field in the inspector
+      act!(v, (:select, :param, "width"))
+      K.describe(v)
+      wf = get(v.parts, (:pfield, ((:param, "width"), :default_value)), nothing)
+      @test wf isa PropField
+      @test wf.code_box !== nothing
+      @test wf.value_text == "18mm + leds * pitch"
+
+      # 1. Edit `leds` from 4 -> 6 via inspector: propagates to sheet & recalculates `width = 18 + 6*9 = 72`
+      prev_ver = v.result_version
+      act!(v, (:select, :param, "leds"))
+      act!(v, (:prop, :default_value, "6"))
+      @test any(l -> l == "leds =      6", e.buf.lines)
+      @test v.page_props["leds"] == 6
+      @test v.page_props["width"] == 72
+      @test wait_for(() -> v.result_version > prev_ver && v.result !== nothing && v.result.ok;
+                     on_tick=() -> K.block_tick!(v))
+      @test v.result.board.width ≈ 72.0 atol=0.1
+      @test length(v.result.components) == 14
+
+      # 2. Edit unit-bearing `height` with bare number "28": preserves `mm` unit & alignment in sheet
+      prev_ver = v.result_version
+      act!(v, (:select, :param, "height"))
+      act!(v, (:prop, :default_value, "28"))
+      @test any(l -> l == "height =    28mm", e.buf.lines)
+      @test wait_for(() -> v.result_version > prev_ver && v.result !== nothing && v.result.ok;
+                     on_tick=() -> K.block_tick!(v))
+      @test v.result.board.height ≈ 28.0 atol=0.1
+
+      # 3. Edit board height from Board inspector: also propagates to sheet-bound `height`
+      act!(v, (:select, :board, "board"))
+      act!(v, (:prop, :height, "30"))
+      @test any(l -> l == "height =    30mm", e.buf.lines)
+
+      # 4. Inline named sum propagation (`!`vcc = 5V`` -> `!`vcc = 12V``)
+      sum_path = joinpath(dir, "inline.md")
+      write(sum_path, "Supply rail !`vcc = 5V` powers the board.\n")
+      es = K.build_editor(sum_path)
+      spot = K.find_page_given(es, "vcc")
+      @test spot !== nothing && spot.kind === :sum && spot.expr == "5V"
+      @test K.set_page_given!(es, "vcc", "12") == true
+      @test es.buf.lines[1] == "Supply rail !`vcc = 12V` powers the board."
+    finally
+      rm(dir; recursive=true, force=true)
+    end
+  end
+
   @testset "AT_QUIT cleanly stops worker" begin
     K.AT_QUIT[:tscircuit]()
     @test !TSCircuit.running()

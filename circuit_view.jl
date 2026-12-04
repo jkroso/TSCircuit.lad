@@ -62,6 +62,7 @@ pxf(x) = Float64(convert(px, x).value)
   saved_source::String = ""
   dirty::Bool = false
   page_props::Dict{String,Any} = Dict{String,Any}()
+  page_prop_exprs::Dict{String,String} = Dict{String,String}()
   result::Union{Nothing,CircuitResult} = nothing
   last_good::Union{Nothing,CircuitResult} = nothing
   result_version::UInt = UInt(0)
@@ -90,6 +91,7 @@ pxf(x) = Float64(convert(px, x).value)
   deps_ok::Union{Nothing,Bool} = nothing
   on_commit_source::Any = nothing
   on_jump_line::Any = nothing
+  on_set_param::Any = nothing
   parts::Dict{Any,Any} = Dict{Any,Any}()
   wired::Bool = false
   preview_dirty::Bool = false
@@ -364,6 +366,17 @@ end
 apply_inspector_edit!(v::CircuitView, prop::Symbol, val) = begin
   res = active_result(v)
   (res !== nothing && res.ok && has_selection(v)) || return v
+  # Propagate edits to sheet-bound parameters (or sheet-bound board width/height) back up to the page sheet
+  if v.on_set_param !== nothing
+    if v.selected_kind === :param && prop === :default_value && haskey(v.page_props, v.selected_id)
+      expr = val isa Bool ? (val ? "true" : "false") : string(val)
+      v.on_set_param(v.selected_id, expr)
+      return v
+    elseif v.selected_kind === :board && prop in (:width, :height) && haskey(v.page_props, String(prop))
+      v.on_set_param(String(prop), string(val))
+      return v
+    end
+  end
   new_src = apply_property_edit(v.source, res, v.selected_kind, v.selected_id, prop, val)
   (new_src === nothing || new_src == v.source) && return v
   prop === :delete && select_object!(v, nothing, "")
@@ -417,8 +430,9 @@ set_source!(v::CircuitView, src::AbstractString; immediate::Bool=false, from_dis
   v
 end
 
-set_page_props!(v::CircuitView, props::AbstractDict) = begin
+set_page_props!(v::CircuitView, props::AbstractDict; exprs::Union{Nothing,AbstractDict}=nothing) = begin
   next = Dict{String,Any}(String(k) => val for (k, val) in pairs(props))
+  exprs === nothing || (v.page_prop_exprs = Dict{String,String}(String(k) => String(val) for (k, val) in pairs(exprs)))
   next == v.page_props && return v
   v.page_props = next
   isempty(strip(v.source)) || dispatch_compile!(v)
@@ -1120,7 +1134,7 @@ side(v::CircuitView) = begin
   (card!(v, :side) do
     build_properties_drawer(v, v.source, active_result(v), v.selected_kind, v.selected_id, v.page_props,
                             action -> act!(v, action), (make, key) -> part!(make, v, key);
-                            errored=errored, corners=panel_round(v), tall=px(room))
+                            page_prop_exprs=v.page_prop_exprs, errored=errored, corners=panel_round(v), tall=px(room))
   end,)
 end
 

@@ -340,7 +340,8 @@ kind_icon(kind::Symbol) =
 "Build the right-hand Properties card for a selected component, board, or parameter."
 build_properties_drawer(host, source::AbstractString, res::Union{Nothing,CircuitResult},
                         kind::Union{Nothing,Symbol}, id::AbstractString, page_props::AbstractDict,
-                        on_act, part_fn; errored::Bool=false, corners=9px, tall=nothing) = begin
+                        on_act, part_fn; page_prop_exprs::AbstractDict=Dict{String,String}(),
+                        errored::Bool=false, corners=9px, tall=nothing) = begin
   pal = palette()
   obj = find_selected_object(res, kind, id)
   line = faded(pal.line, 0.7)
@@ -426,7 +427,18 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
     val_str = eff isa Real && !(eff isa Bool) ? format_num(eff; digits=3) : string(eff)
     push!(rows, info_line("Type", uppercasefirst(String(obj.kind))))
     if bound
-      push!(rows, info_line("Value", "$(val_str) (from sheet)"))
+      raw_expr = String(get(page_prop_exprs, obj.name, val_str))
+      push!(rows, info_line("Source", "Page sheet"))
+      if obj.kind === :boolean
+        push!(rows, labelled("Value", prop_btn!(part_fn, host, on_act, (obj_key, :bool), (:prop, :default_value, !(eff == true));
+                                                words=(eff == true ? "True" : "False"), on=(eff == true), tick=true)))
+      else
+        push!(rows, labelled("Sheet", prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, raw_expr;
+                                                  code=(obj.kind !== :string))))
+      end
+      if strip(raw_expr) != val_str
+        push!(rows, info_line("Value", val_str))
+      end
     elseif obj.kind === :boolean
       push!(rows, labelled("Enabled", prop_btn!(part_fn, host, on_act, (obj_key, :bool), (:prop, :default_value, !(eff == true));
                                                 words=(eff == true ? "True" : "False"), on=(eff == true), tick=true)))

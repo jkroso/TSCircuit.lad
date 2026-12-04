@@ -184,6 +184,19 @@ collect_page_props(e, v::CircuitView) = begin
   out
 end
 
+"Collect raw sheet/sum source expressions for page-bound parameters of `v`."
+collect_page_prop_exprs(e, v::CircuitView) = begin
+  out = Dict{String,String}()
+  (e === nothing || !has_ladder() || v.first <= 0) && return out
+  L = ladder()
+  isdefined(L, :find_page_given) || return out
+  for pn in declared_param_names(v.source)
+    spot = try L.find_page_given(e, pn; upto=v.first) catch; nothing end
+    spot === nothing || (out[pn] = String(spot.expr))
+  end
+  out
+end
+
 cached_circuit_for_source(src::AbstractString; props::AbstractDict=Dict{String,Any}()) = begin
   s = String(src)
   isempty(strip(s)) && return nothing
@@ -264,6 +277,22 @@ wire_block_commit!(v::CircuitView) = begin
   if v.on_jump_line === nothing
     v.on_jump_line = line -> jump_to_block_line!(v, line)
   end
+  if v.on_set_param === nothing
+    v.on_set_param = (name, expr) -> begin
+      has_ladder() || return false
+      e = host_editor(v)
+      e === nothing && return false
+      L = ladder()
+      isdefined(L, :set_page_given!) || return false
+      ok = L.set_page_given!(e, String(name), String(expr); upto=v.first)
+      if ok
+        props = collect_page_props(e, v)
+        exprs = collect_page_prop_exprs(e, v)
+        set_page_props!(v, props; exprs=exprs)
+      end
+      ok
+    end
+  end
   v
 end
 
@@ -292,7 +321,9 @@ circuit_reread!(v::CircuitView, lines) = begin
   src = join(vec_lines, "\n")
   e = host_editor(v)
   props = collect_page_props(e, v)
+  exprs = collect_page_prop_exprs(e, v)
   v.page_props = props
+  v.page_prop_exprs = exprs
   if src != v.source || (v.result === nothing && !v.compiling && !isempty(strip(src)))
     set_source!(v, src; immediate=true, from_disk=true)
   else
@@ -307,7 +338,8 @@ circuit_block_tick!(v::CircuitView) = begin
   e = host_editor(v)
   if e !== nothing && v.block_mode
     props = collect_page_props(e, v)
-    set_page_props!(v, props)
+    exprs = collect_page_prop_exprs(e, v)
+    set_page_props!(v, props; exprs=exprs)
   end
   tick!(v, e)
   if v.result_version != prev_ver && has_ladder()
