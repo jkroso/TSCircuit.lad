@@ -827,7 +827,7 @@ end
 card!(look, v::CircuitView, key) = (c = part!(Card, v, (:card, key)); c.look = look; c)
 doing(v::CircuitView, action) = e -> act!(v, action, e.window)
 
-icon_button(v::CircuitView, key, icon, tip; act, on=false, off=false, size=16px, color=nothing) =
+icon_button(v::CircuitView, key, icon, tip; act, on=false, off=false, size=15px, color=nothing) =
   press!(v, key; act=act, tip=tip, off=off) do hovered
     icon_look(icon; hovered=hovered, on=on, off=off, size=size, color=color)
   end
@@ -875,13 +875,11 @@ end
 
 top_buttons(v::CircuitView) = begin
   out = Any[]
-  push!(out, icon_button(v, :undo, "arrow-counterclockwise", "Undo (⌘Z)"; act=doing(v, :undo), off=!can_undo(v)))
-  push!(out, icon_button(v, :redo, "arrow-clockwise", "Redo (⇧⌘Z)"; act=doing(v, :redo), off=!can_redo(v)))
-  v.block_mode || push!(out, icon_button(v, :save, "save", "Save (⌘S)"; act=doing(v, :save), off=!edited(v)))
   if v.block_mode
-    push!(out, divider(), icon_button(v, :full, v.full ? "fullscreen-exit" : "arrows-fullscreen",
-                                      v.full ? "Back to the page" : "Fill the window"; act=doing(v, :toggle_full)))
+    push!(out, icon_button(v, :full, v.full ? "fullscreen-exit" : "arrows-fullscreen",
+                           v.full ? "Back to the page" : "Fill the window"; act=doing(v, :toggle_full)))
   else
+    push!(out, icon_button(v, :save, "save", "Save (⌘S)"; act=doing(v, :save), off=!edited(v)))
     l = levels_button(v)
     l === nothing || push!(out, divider(), l)
   end
@@ -904,7 +902,7 @@ end
 
 ribbon(v::CircuitView) = begin
   wide_bar(v) || return card!(v, :ribbon) do
-    Row(height(38px), panel_look(panel_round(v))..., padding(5px, 0px), child_gap=2px, Alignment.Center,
+    Row(height(36px), panel_look(panel_round(v))..., padding(4px, 0px), child_gap=2px, Alignment.Center,
       tools(v)..., divider(), top_buttons(v)...)
   end
   corner = max(corner_room(v) - ribbon_inset(v) - 2px, 0px)
@@ -1105,7 +1103,7 @@ browser(v::CircuitView) = begin
   dims = (res === nothing || !res.ok || res.board === nothing) ? "" :
          "$(format_num(res.board.width))×$(format_num(res.board.height)) mm"
   title = press!(v, :browser_title; act=doing(v, :toggle_browser), tip=open ? "Hide the list" : "Show the list") do hovered
-    Row(width(grow=GROW), height(36px), padding(12px, 0px), child_gap=7px, Alignment.Center,
+    Row(width(grow=GROW), height(34px), padding(12px, 0px), child_gap=7px, Alignment.Center,
         (open ? (border(1px, :solid, faded(pal.line, 0.7))[:bottom],) : ())...,
       Icon(open ? "chevron-down" : "chevron-right", size=10px, color=hovered ? pal.ink : pal.dim),
       Box(ui_label("Board", 13px; color=pal.ink, weight="Semibold")),
@@ -1164,7 +1162,7 @@ views(v::CircuitView) = card!(v, :views) do
     icon_button(v, :zoom_out, "zoom-out", "Smaller"; act=doing(v, :zoom_out)),
     icon_button(v, :zoom_in, "zoom-in", "Bigger"; act=doing(v, :zoom_in)),
   )
-  Row(height(38px), panel_look(panel_round(v))..., padding(5px, 0px), child_gap=2px, Alignment.Center,
+  Row(height(36px), panel_look(panel_round(v))..., padding(4px, 0px), child_gap=2px, Alignment.Center,
     tab(v, "PCB", :pcb), tab(v, "Schematic", :schematic), tab(v, "Assembly", :assembly), tab(v, "3D", :view3d),
     Box(width(1px), height(20px), background(pal.line)),
     icon_button(v, :fit, "fullscreen", needs_3d(v) ? "Show all of the board" : "Fit board to view"; act=doing(v, :fit)),

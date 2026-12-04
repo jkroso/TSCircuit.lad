@@ -79,7 +79,7 @@ end
 describe(g::Grip) = Box(width(grow=GROW), height(RIBBON_ROW), Alignment.Center, justify=Alignment.Center, g.inside)
 onkey(g::Grip, ::KeyPress{Keys.mouse_left}) = (g.drags && (w = window_of(g); w === nothing || drag_window!(w)); handled)
 
-icon_look(icon; hovered=false, on=false, off=false, size=16px, color=nothing) = begin
+icon_look(icon; hovered=false, on=false, off=false, size=15px, color=nothing) = begin
   pal = palette()
   ink = off ? faded(pal.dim, 0.5) : on ? pal.accent : something(color, pal.dim)
   Box(width(28px), height(28px), radius(6px), Alignment.Center, justify=Alignment.Center,
