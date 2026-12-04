@@ -1,4 +1,5 @@
 @use "github.com/jkroso/URI.jl/FS" => FS
+@use "github.com/jkroso/Units.jl" => Units
 @use "github.com/jkroso/UI.jl" Box Column px Alignment radius border background padding redraw_in! window_of focus
 @use SHA: sha256
 @use "./model" CircuitResult ParamSpec
@@ -92,6 +93,27 @@ declared_param_names(src::AbstractString) = begin
   names
 end
 
+const FLOAT_MM = typeof(1.0 * Units.mm)
+
+"Convert a typed Julia / Units.jl value from a Ladder sheet or inline sum into a JS-friendly parameter value."
+sheet_value_to_js(val) = begin
+  val isa Bool && return val
+  if val isa Units.Length
+    mm = Float64(convert(FLOAT_MM, val).value)
+    mm = round(mm; digits=4)
+    return isinteger(mm) ? round(Int, mm) : mm
+  elseif val isa Real
+    f = Float64(val)
+    return isinteger(f) ? round(Int, f) : f
+  elseif val isa AbstractString
+    return String(val)
+  elseif hasfield(typeof(val), :value) && getfield(val, :value) isa Real
+    f = Float64(getfield(val, :value))
+    return isinteger(f) ? round(Int, f) : f
+  end
+  parse_param_expr(string(val))
+end
+
 "Convert a Ladder sheet/inline-sum expression or formatted result string into a JS-friendly parameter value."
 parse_param_expr(expr::AbstractString; want_kind::Symbol=:auto) = begin
   s = strip(String(expr))
@@ -101,8 +123,8 @@ parse_param_expr(expr::AbstractString; want_kind::Symbol=:auto) = begin
   if (startswith(s, '"') && endswith(s, '"')) || (startswith(s, '\'') && endswith(s, '\''))
     return length(s) >= 2 ? s[2:end-1] : ""
   end
-  # Parse number with optional common electronics/length units (`56mm`, `5V`, `10mA`, `2.5cm`, `100kΩ`, `470ohm`)
-  m_num = match(r"^([+-]?(?:\d+\.?\d*|\.\d+))\s*([A-Za-zΩµμ/^\d]*)$", s)
+  # Parse number with optional common electronics/length units (`56mm`, `1inch`, `1"`, `100mil`, `5V`, `10mA`, `2.5cm`)
+  m_num = match(r"^([+-]?(?:\d+\.?\d*|\.\d+))\s*([A-Za-zΩµμ/^\d\"′″']*)$", s)
   if m_num !== nothing
     val = tryparse(Float64, m_num.captures[1])
     unit = String(m_num.captures[2])
@@ -110,8 +132,14 @@ parse_param_expr(expr::AbstractString; want_kind::Symbol=:auto) = begin
       if want_kind === :string && !isempty(unit)
         return s
       end
-      # Convert cm/m to mm when length unit is used
-      scaled = unit == "cm" ? val * 10.0 : unit == "m" ? val * 1000.0 : val
+      u = lowercase(unit)
+      scaled = u == "cm" ? val * 10.0 :
+               u == "m" ? val * 1000.0 :
+               u in ("in", "inch", "inches", "\"", "″") ? val * 25.4 :
+               u in ("ft", "foot", "feet", "'", "′") ? val * 304.8 :
+               u in ("mil", "mils", "thou") ? val * 0.0254 :
+               val
+      scaled = round(scaled; digits=4)
       return isinteger(scaled) ? round(Int, scaled) : scaled
     end
   end
@@ -142,26 +170,25 @@ collect_page_props(e, v::CircuitView) = begin
     for (k, val) in sums
       prop = match_prop(String(k))
       prop === nothing && continue
-      if val isa Bool
-        out[prop] = val
-      elseif val isa Real
-        f = Float64(val)
-        out[prop] = isinteger(f) ? round(Int, f) : f
-      elseif val isa AbstractString
-        out[prop] = String(val)
-      else
-        parsed = parse_param_expr(string(val))
-        parsed === nothing || (out[prop] = parsed)
-      end
+      jsv = sheet_value_to_js(val)
+      jsv === nothing || (out[prop] = jsv)
     end
   end
   # 2. Sheet & block bindings above `v.first`
   if isdefined(L, :page_given)
     given = try L.page_given(e, v.first; sums=true) catch; Tuple{String,String}[] end
-    # Evaluate all prior rows together via Ladder's `tally` so arithmetic & units resolve (e.g. `width = 18 + leds * pitch`)
+    rows = Tuple{String,String}[(String(n), String(ex)) for (n, ex) in given if !isempty(n)]
+    # Prefer typed values from `L.name_values` so Units.jl lengths (`1inch`, `2.5cm`, `18mm + 1inch`) convert accurately to mm
+    typed_vals = Dict{String,Any}()
+    if !isempty(rows) && isdefined(L, :name_values)
+      try
+        for (n, val) in L.name_values(rows)
+          typed_vals[String(n)] = val
+        end
+      catch end
+    end
     evaluated = Dict{String,String}()
-    if !isempty(given) && isdefined(L, :tally)
-      rows = Tuple{String,String}[(String(n), String(ex)) for (n, ex) in given if !isempty(n)]
+    if isempty(typed_vals) && !isempty(rows) && isdefined(L, :tally)
       try
         results = L.tally(rows)
         if results isa AbstractVector && length(results) == length(rows)
@@ -176,9 +203,11 @@ collect_page_props(e, v::CircuitView) = begin
     for (name, expr) in given
       prop = match_prop(name)
       prop === nothing && continue
-      text = get(evaluated, String(name), String(expr))
-      parsed = parse_param_expr(text)
-      parsed === nothing || (out[prop] = parsed)
+      id = isdefined(L, :ident) ? L.ident(String(name)) : slugify_name(String(name))
+      val = get(typed_vals, id, get(typed_vals, String(name), nothing))
+      jsv = val !== nothing ? sheet_value_to_js(val) :
+            parse_param_expr(get(evaluated, String(name), String(expr)))
+      jsv === nothing || (out[prop] = jsv)
     end
   end
   out

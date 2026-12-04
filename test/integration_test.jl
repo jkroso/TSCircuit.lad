@@ -367,6 +367,7 @@ try
       @test wf isa PropField
       @test wf.code_box !== nothing
       @test wf.value_text == "18mm + leds * pitch"
+      @test wf.code_box.wide.value >= 180
 
       # 1. Edit `leds` from 4 -> 6 via inspector: propagates to sheet & recalculates `width = 18 + 6*9 = 72`
       prev_ver = v.result_version
@@ -389,9 +390,20 @@ try
                      on_tick=() -> K.block_tick!(v))
       @test v.result.board.height ≈ 28.0 atol=0.1
 
+      # 2b. Edit `height` to `1inch` (Imperial unit): converts via Units.jl to 25.4mm and stays sheet-bound!
+      prev_ver = v.result_version
+      act!(v, (:select, :param, "height"))
+      act!(v, (:prop, :default_value, "1inch"))
+      @test any(l -> l == "height =    1inch", e.buf.lines)
+      @test v.page_props["height"] ≈ 25.4 atol=0.01
+      @test v.page_prop_exprs["height"] == "1inch"
+      @test wait_for(() -> v.result_version > prev_ver && v.result !== nothing && v.result.ok;
+                     on_tick=() -> K.block_tick!(v))
+      @test v.result.board.height ≈ 25.4 atol=0.1
+
       # 3. Edit board height from Board inspector: also propagates to sheet-bound `height`
       act!(v, (:select, :board, "board"))
-      act!(v, (:prop, :height, "30"))
+      act!(v, (:prop, :height, "30mm"))
       @test any(l -> l == "height =    30mm", e.buf.lines)
 
       # 4. Inline named sum propagation (`!`vcc = 5V`` -> `!`vcc = 12V``)

@@ -13,6 +13,7 @@
 const GROW = GrowType.Grow
 const CLEAR = RGBA(0.0, 0.0, 0.0, 0.0)
 const INSPECTOR_W = 268px
+const INSPECTOR_MAX_W = 460px
 const LABEL_W = 70px
 const FIELD_H = 28px
 
@@ -261,29 +262,54 @@ describe(f::PropField) = begin
   if !focused && !f.committed && typed_text(f) != f.value_text
     put_text!(f, f.value_text)
   end
-  Row(width(grow=GROW), field_look(focused, ishovered(f))..., padding(8px, 0px), child_gap=6px, Alignment.Center,
-    Box(width(grow=GROW), Alignment.Start, entry(f)),
-    (isempty(f.suffix) ? () : (Box(ui_label(f.suffix, 11px; color=pal.dim)),))...)
+  look = field_look(focused, ishovered(f))
+  suffix_nodes = isempty(f.suffix) ? () : (Box(ui_label(f.suffix, 11px; color=pal.dim)),)
+  if f.code_box === nothing
+    return Row(width(grow=GROW), look..., padding(8px, 0px), child_gap=6px, Alignment.Center,
+      Box(width(grow=GROW), height(grow=GROW), Alignment.Center, f.input),
+      suffix_nodes...)
+  end
+  Row(width(grow=GROW), height(min=FIELD_H), look[2:end]..., padding(8px, 4px), child_gap=6px, Alignment.Center,
+    f.code_box, suffix_nodes...)
 end
 
 onkey(f::PropField, ev::KeyPress{Keys.enter}) = begin
   commit_prop_field!(f)
-  f.host !== nothing && focus(f.host)
+  f.committed = true
+  w = window_of(f)
+  (w !== nothing && f.host !== nothing) && focus(f.host)
+  f.committed = false
+  f.cancelled = false
   handled
 end
 onkey(f::PropField, ev::KeyPress{Keys.escape}) = begin
   f.cancelled = true
   put_text!(f, f.value_text)
-  f.host !== nothing && focus(f.host)
+  w = window_of(f)
+  (w !== nothing && f.host !== nothing) && focus(f.host)
+  f.cancelled = false
+  f.committed = false
   handled
 end
-onblur(f::PropField) = begin
+onkey(f::PropField, ev::KeyPress{K}) where K = begin
+  K == Keys.tab && return nothing
+  (K == Keys.mouse_left || K == Keys.mouse_right || K == Keys.mouse_middle) && return nothing
+  w = ev.window
+  mod_held = w !== nothing && ((Keys.cmd in w.keys) || (Keys.ctrl in w.keys))
+  if mod_held
+    K == Keys.s && commit_prop_field!(f)
+    return nothing
+  end
+  handled
+end
+onblur(f::PropField, from) = begin
+  is_entry(f, from) || return nothing
   if !f.cancelled && !f.committed
     commit_prop_field!(f)
   end
   f.cancelled = false
   f.committed = false
-  nothing
+  handled
 end
 
 prop_btn!(part_fn, host, on_act, key, action; words="", on=false, off=false, danger=false, compact=false, icon="", tip="", grow_w=false, tick=false) = begin
@@ -295,6 +321,7 @@ end
 
 prop_field!(part_fn, host, on_act, key, prop::Symbol, val_text::AbstractString; suffix="", placeholder="", code=true) = begin
   f = part_fn(() -> PropField(), (:pfield, key))
+  f.input.parent === nothing && setfield!(f.input, :parent, f)
   f.host = host
   f.on_commit = on_act
   f.prop = prop
@@ -314,6 +341,18 @@ prop_field!(part_fn, host, on_act, key, prop::Symbol, val_text::AbstractString; 
     f.committed = false
   end
   f
+end
+
+"Estimate a comfortable inspector panel width so long expressions expand horizontally instead of wrapping."
+inspector_panel_width(fields::Vector{PropField}) = begin
+  longest = 0
+  for f in fields
+    n = length(typed_text(f))
+    n > longest && (longest = n)
+  end
+  # ~8.5px per character at 12px font + label + padding + breathing room
+  need = px(round(Int, 124 + longest * 8.5 + 24))
+  clamp(need, INSPECTOR_W, INSPECTOR_MAX_W)
 end
 
 prop_choice!(part_fn, host, on_act, key, prop::Symbol, current, options) = begin
@@ -379,34 +418,36 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
              wrap=WrapMode.words)),
   ) : ()
 
-  card(body...) =
-    Column(width(INSPECTOR_W), panel_look(corners)..., clip=true, Alignment.Start,
+  card(panel_w, body...) =
+    Column(width(panel_w), panel_look(corners)..., clip=true, Alignment.Start,
       header, notice...,
       Scroll(width(grow=GROW), (tall === nothing ? () : (height(max=max(tall - 40px, 80px)),))...,
              key=:properties_rows,
         Column(width(grow=GROW), padding(12px, 10px), child_gap=7px, Alignment.Start, body...)))
 
-  obj === nothing && return card(Text("Select a component, parameter, or the board to inspect its properties.",
-                                      size=12px, family=sans_font(), color=pal.dim, wrap=WrapMode.words))
+  obj === nothing && return card(INSPECTOR_W, Text("Select a component, parameter, or the board to inspect its properties.",
+                                                   size=12px, family=sans_font(), color=pal.dim, wrap=WrapMode.words))
 
   obj_key = (kind, id)
   rows = Any[]
+  fields = PropField[]
+  track_field(f::PropField) = (push!(fields, f); f)
 
   if kind === :component && obj isa ComponentInfo
     push!(rows, info_line("Type", humanize_type(obj.ftype)))
     if can_edit_comp
-      push!(rows, labelled("Value", prop_field!(part_fn, host, on_act, (obj_key, :value), :value, obj.value; code=false)))
+      push!(rows, labelled("Value", track_field(prop_field!(part_fn, host, on_act, (obj_key, :value), :value, obj.value; code=false))))
     elseif !isempty(obj.value)
       push!(rows, info_line("Value", obj.value))
     end
     isempty(obj.footprint) || push!(rows, info_line("Footprint", obj.footprint))
     if can_edit_comp
       push!(rows, labelled("Layer", prop_choice!(part_fn, host, on_act, (obj_key, :layer), :layer, lowercase(obj.layer), LAYER_OPTIONS)))
-      push!(rows, labelled("PCB X", prop_field!(part_fn, host, on_act, (obj_key, :pcb_x), :pcb_x, format_num(obj.pcb_x); suffix="mm")))
-      push!(rows, labelled("PCB Y", prop_field!(part_fn, host, on_act, (obj_key, :pcb_y), :pcb_y, format_num(obj.pcb_y); suffix="mm")))
+      push!(rows, labelled("PCB X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_x), :pcb_x, format_num(obj.pcb_x); suffix="mm"))))
+      push!(rows, labelled("PCB Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :pcb_y), :pcb_y, format_num(obj.pcb_y); suffix="mm"))))
       push!(rows, labelled("Rotate", prop_choice!(part_fn, host, on_act, (obj_key, :rotation), :rotation, mod(round(Int, obj.pcb_rotation), 360), ROTATE_OPTIONS)))
-      push!(rows, labelled("Sch X", prop_field!(part_fn, host, on_act, (obj_key, :sch_x), :sch_x, format_num(obj.sch_x))))
-      push!(rows, labelled("Sch Y", prop_field!(part_fn, host, on_act, (obj_key, :sch_y), :sch_y, format_num(obj.sch_y))))
+      push!(rows, labelled("Sch X", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_x), :sch_x, format_num(obj.sch_x)))))
+      push!(rows, labelled("Sch Y", track_field(prop_field!(part_fn, host, on_act, (obj_key, :sch_y), :sch_y, format_num(obj.sch_y)))))
     else
       push!(rows, info_line("Layer", uppercasefirst(obj.layer)))
       push!(rows, info_line("PCB", "$(format_num(obj.pcb_x)), $(format_num(obj.pcb_y)) mm · $(round(Int, obj.pcb_rotation))°"))
@@ -414,8 +455,8 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
     end
 
   elseif kind === :board && obj isa BoardInfo
-    push!(rows, labelled("Width", prop_field!(part_fn, host, on_act, (obj_key, :width), :width, format_num(obj.width); suffix="mm")))
-    push!(rows, labelled("Height", prop_field!(part_fn, host, on_act, (obj_key, :height), :height, format_num(obj.height); suffix="mm")))
+    push!(rows, labelled("Width", track_field(prop_field!(part_fn, host, on_act, (obj_key, :width), :width, format_num(obj.width); suffix="mm"))))
+    push!(rows, labelled("Height", track_field(prop_field!(part_fn, host, on_act, (obj_key, :height), :height, format_num(obj.height); suffix="mm"))))
     push!(rows, info_line("Layers", "$(obj.num_layers) · $(uppercase(obj.material)) ($(format_num(obj.thickness)) mm)"))
     if res !== nothing
       push!(rows, info_line("Stats", "$(length(res.components)) parts · $(res.trace_count) traces · $(res.pad_count) pads"))
@@ -433,8 +474,8 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
         push!(rows, labelled("Value", prop_btn!(part_fn, host, on_act, (obj_key, :bool), (:prop, :default_value, !(eff == true));
                                                 words=(eff == true ? "True" : "False"), on=(eff == true), tick=true)))
       else
-        push!(rows, labelled("Sheet", prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, raw_expr;
-                                                  code=(obj.kind !== :string))))
+        push!(rows, labelled("Sheet", track_field(prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, raw_expr;
+                                                              code=(obj.kind !== :string)))))
       end
       if strip(raw_expr) != val_str
         push!(rows, info_line("Value", val_str))
@@ -443,13 +484,19 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
       push!(rows, labelled("Enabled", prop_btn!(part_fn, host, on_act, (obj_key, :bool), (:prop, :default_value, !(eff == true));
                                                 words=(eff == true ? "True" : "False"), on=(eff == true), tick=true)))
     elseif obj.kind === :number
-      push!(rows, labelled("Default", prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, val_str; code=true)))
+      push!(rows, labelled("Default", track_field(prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, val_str; code=true))))
     else
-      push!(rows, labelled("Default", prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, val_str; code=false)))
+      push!(rows, labelled("Default", track_field(prop_field!(part_fn, host, on_act, (obj_key, :default_value), :default_value, val_str; code=false))))
     end
   end
 
-  card(rows...)
+  panel_w = inspector_panel_width(fields)
+  field_room = max(panel_w - LABEL_W - 56px, 120px)
+  for f in fields
+    f.code_box === nothing || (f.code_box.wide = field_room)
+  end
+
+  card(panel_w, rows...)
 end
 
 export INSPECTOR_W, PropButton, PropField, PropChoice, commit_prop_field!,
