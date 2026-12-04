@@ -122,6 +122,16 @@ end
 
 divider(tall=18px) = Box(height(RIBBON_ROW), Alignment.Center, Box(width(1px), height(tall), background(faded(palette().line, 0.8))))
 
+const MENU_KEY = :tscircuit_menu
+
+@def mutable struct Menu <: SemanticUI
+  rows::Vector{Any} = Any[]
+  min_width::px = 190px
+end
+
+describe(m::Menu) =
+  Column(width(min=m.min_width, grow=GROW), padding(4px), child_gap=1px, panel_look(8px)..., m.rows...)
+
 @def mutable struct MenuItem <: SemanticUI
   icon::String = ""
   words::String = ""
@@ -143,7 +153,7 @@ cursor(::MenuItem) = :hand
 onkey(m::MenuItem, e::KeyPress{Keys.mouse_left}) = (click_starts!(m, e); handled)
 onkey(m::MenuItem, e::KeyRelease{Keys.mouse_left}) = begin
   click_ends!(m, e) do
-    e.window === nothing || close_popup!(e.window)
+    e.window === nothing || close_popup!(e.window, MENU_KEY)
     m.act === nothing || m.act()
     nothing
   end
@@ -157,11 +167,16 @@ end
 
 menu!(w, anchor, items; min_width=190px, now::Int=0) = begin
   w === nothing && return nothing
-  rows = [MenuItem(icon=it[1], words=it[2], note=(length(it) >= 4 ? it[3] : ""),
-                   checked=(i == now), act=it[end]) for (i, it) in enumerate(items)]
-  body = Column(width(min=min_width), padding(4px), child_gap=1px, panel_look(8px)..., rows...)
-  popup!(w, body; anchor=something(anchor, w.mouse), placement=:below, gap=6px)
-  nothing
+  m = Menu(min_width=min_width)
+  for (i, it) in enumerate(items)
+    row = MenuItem(icon=it[1], words=it[2], note=(length(it) >= 4 ? it[3] : ""),
+                   checked=(i == now), act=it[end])
+    setfield!(row, :parent, m)
+    push!(m.rows, row)
+  end
+  hide_tooltip!(w)
+  popup!(w, m; anchor=something(anchor, w.mouse), placement=:below, gap=6px, width=min_width, key=MENU_KEY)
+  m
 end
 
 export RIBBON_ROW, faded, mixed, panel_colour, panel_look, Press, Card, Grip,
