@@ -56,6 +56,7 @@ try
     @test occursin("viewBox=", res.schematic_svg)
     @test res.schematic_transform !== nothing
     @test occursin("<svg", res.assembly_svg)
+    @test res.assembly_transform !== nothing
     @test !isempty(res.bom)
 
     # Override parameters dynamically!

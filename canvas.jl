@@ -55,6 +55,9 @@ end
   last_box::NTuple{4,Float64} = (0.0, 0.0, 0.0, 0.0)
   insets::NTuple{4,Float64} = (0.0, 0.0, 0.0, 0.0)
   selected_name::String = ""
+  selected_board::Bool = false
+  browser_hover_kind::Union{Nothing,Symbol} = nothing
+  browser_hover_id::String = ""
   hover_comp::Union{Nothing,ComponentInfo} = nothing
   mouse_screen::NTuple{2,Float64} = (0.0, 0.0)
   drag::Union{Nothing,ComponentDrag} = nothing
@@ -96,7 +99,7 @@ active_svg_and_box(res::Union{Nothing,CircuitResult}, mode::Symbol) = begin
   if mode === :schematic
     return (res.schematic_svg, res.schematic_view_box, res.schematic_transform)
   elseif mode === :assembly
-    return (res.assembly_svg, res.assembly_view_box, nothing)
+    return (res.assembly_svg, res.assembly_view_box, res.assembly_transform)
   else
     return (res.pcb_svg, res.pcb_view_box, res.pcb_transform)
   end
@@ -405,18 +408,40 @@ draw(ctx, size, ui::ConcreteRect, c::CircuitCanvas) = begin
       hover_active = (window_of(c) === nothing || ishovered(c))
       acc = pal.accent
 
+      # Highlight the board outline when hovered or selected in the browser (PCB / Assembly views)
+      if c.view_mode in (:pcb, :assembly) && res.board !== nothing &&
+         (c.browser_hover_kind === :board || c.selected_board)
+        b = res.board
+        bx1, by1 = world_to_screen(c, mat, b.center_x - b.width / 2.0, b.center_y + b.height / 2.0, tr)
+        bx2, by2 = world_to_screen(c, mat, b.center_x + b.width / 2.0, b.center_y - b.height / 2.0, tr)
+        rx, ry = min(bx1, bx2), min(by1, by2)
+        rw, rh = abs(bx2 - bx1), abs(by2 - by1)
+        is_bhov = c.browser_hover_kind === :board
+        draw_round_rect(ctx, rx, ry, rw, rh, 3.0;
+                        fill=RGBA(acc, is_bhov ? 0.12 : 0.06),
+                        stroke=RGBA(acc, is_bhov ? 0.95 : 0.70),
+                        wide=is_bhov ? 2.5 : 1.75)
+      end
+
+      browser_comp_rect = nothing
+      browser_comp = nothing
       for comp in res.components
         is_sel = !isempty(c.selected_name) && comp.name == c.selected_name
         is_hov = hover_active && c.drag === nothing && c.hover_comp !== nothing && comp.name == c.hover_comp.name
-        (is_sel || is_hov) || continue
+        is_bhov = c.browser_hover_kind === :component && comp.name == c.browser_hover_id
+        (is_sel || is_hov || is_bhov) || continue
         r = comp_screen_rect(c, comp, mat, tr)
         r === nothing && continue
         rx, ry, rw, rh = r
-        pad = 3.0
+        pad = is_bhov ? 4.0 : 3.0
         draw_round_rect(ctx, rx - pad, ry - pad, rw + 2pad, rh + 2pad, 4.0;
-                        fill=RGBA(acc, is_sel ? 0.22 : 0.12),
-                        stroke=RGBA(acc, is_sel ? 0.95 : 0.72),
-                        wide=is_sel ? 2.0 : 1.4)
+                        fill=RGBA(acc, is_bhov ? 0.28 : is_sel ? 0.20 : 0.12),
+                        stroke=RGBA(acc, (is_sel || is_bhov) ? 0.98 : 0.72),
+                        wide=(is_sel || is_bhov) ? 2.2 : 1.4)
+        if is_bhov
+          browser_comp = comp
+          browser_comp_rect = r
+        end
       end
 
       d = c.drag
@@ -433,6 +458,12 @@ draw(ctx, size, ui::ConcreteRect, c::CircuitCanvas) = begin
           lbl = "$(d.comp.name)  ($(format_num(d.cur_x))$(unit), $(format_num(d.cur_y))$(unit))"
           draw_pill_badge(ctx, lbl, c.mouse_screen[1], c.mouse_screen[2], box; bg=acc, fg=colorant"white")
         end
+      elseif browser_comp !== nothing && browser_comp_rect !== nothing
+        rx, ry, rw, _ = browser_comp_rect
+        parts = String[browser_comp.name]
+        isempty(browser_comp.value) || push!(parts, browser_comp.value)
+        isempty(browser_comp.footprint) || push!(parts, "($(browser_comp.footprint))")
+        draw_pill_badge(ctx, join(parts, " · "), rx + rw / 2.0, ry, box; bg=acc, fg=colorant"white")
       elseif hover_active && c.hover_comp !== nothing && c.panning === nothing
         hc = c.hover_comp
         parts = String[hc.name]

@@ -331,8 +331,9 @@ function parseSchematicTransform(svg) {
   return null;
 }
 
-function parsePcbTransform(svg, board) {
-  const m = svg.match(/<rect class="pcb-boundary"[^>]*>/i);
+function parseBoundaryTransform(svg, board, className) {
+  const re = new RegExp(`<rect[^>]*class="${className}"[^>]*>`, "i");
+  const m = svg.match(re);
   if (!m || !board || !(board.width > 0) || !(board.height > 0)) return null;
   const tag = m[0];
   const rx = Number(tag.match(/\bx="([^"]+)"/)?.[1]);
@@ -396,6 +397,7 @@ async function buildCompilePayload(rawSource, options = {}) {
       schematic_transform: null,
       assembly_svg: "",
       assembly_view_box: [0, 0, 800, 600],
+      assembly_transform: null,
       components: [],
       nets: [],
       bom: [],
@@ -457,8 +459,9 @@ async function buildCompilePayload(rawSource, options = {}) {
   const schSvgNorm = ensureSvgViewBox(rawSchSvg);
   const asmSvgNorm = ensureSvgViewBox(rawAsmSvg);
 
-  const pcbTransform = parsePcbTransform(pcbSvgNorm.svg, pcbBoard);
+  const pcbTransform = parseBoundaryTransform(pcbSvgNorm.svg, pcbBoard, "pcb-boundary");
   const schTransform = parseSchematicTransform(schSvgNorm.svg);
+  const asmTransform = parseBoundaryTransform(asmSvgNorm.svg, pcbBoard, "assembly-boundary");
 
   // Build component list joining source_component + pcb_component + schematic_component
   const sourceById = new Map();
@@ -589,6 +592,7 @@ async function buildCompilePayload(rawSource, options = {}) {
     schematic_transform: schTransform,
     assembly_svg: asmSvgNorm.svg,
     assembly_view_box: asmSvgNorm.viewBox,
+    assembly_transform: asmTransform,
     components,
     nets,
     bom,

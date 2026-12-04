@@ -8,7 +8,7 @@
 @use "/Users/jake/Desktop/JuliaLang/Ladder/app/ext_cache" ext_cache_ready ext_graph write_ext_wrapper
 @use "../main" => TSCircuit
 @use "../engine" => CircuitEngine
-@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks!
+@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed!
 @use "../inspector" apply_property_edit PropField
 
 const TSCIRCUIT_DIR = normpath(joinpath(@__DIR__, ".."))
@@ -176,6 +176,14 @@ try
       pcb_x_field = get(v.parts, (:pfield, ((:component, "R1"), :pcb_x)), nothing)
       @test pcb_x_field isa PropField
       @test pcb_x_field.code_box !== nothing
+
+      # Verify 3D glTF component matching & 2D browser hover state
+      @test glb_component_name(Dict("name" => "R1", "extras" => Dict("tscircuit" => Dict("componentName" => "R1")))) == "R1"
+      @test glb_component_name(Dict("name" => "Box0")) == ""
+      @test pointed(v) === nothing
+      light_pointed!(v)
+      @test v.canvas.browser_hover_kind === nothing
+      @test v.viewer3d !== nothing && v.viewer3d.lit === nothing
 
       # Apply inspector edit (rotation + board size + param default)
       act!(v, (:prop, :rotation, 90))

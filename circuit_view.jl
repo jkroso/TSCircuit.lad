@@ -3,7 +3,7 @@
 
 @use "github.com/jkroso/Prospects.jl" @def
 @use "github.com/jkroso/MiniFB.jl" KeyPress Keys onkey
-@use "github.com/jkroso/UI.jl" Box Stack Column Row Scroll Text Icon SemanticUI GrowType Alignment WrapMode width height padding background border radius shadow px describe handled window_of rect redraw_in! STLViewer show! fit_model!
+@use "github.com/jkroso/UI.jl" Box Stack Column Row Scroll Text Icon SemanticUI GrowType Alignment WrapMode width height padding background border radius shadow px describe handled window_of ishovered rect redraw_in! STLViewer show! fit_model!
 @use SHA: sha256
 @use Colors: @colorant_str, RGBA
 @use "./model" ParamSpec BoardInfo ComponentInfo CheckIssue GlbData CircuitResult
@@ -131,17 +131,67 @@ select_object!(v::CircuitView, kind::Union{Nothing,Symbol}, id::AbstractString="
     v.selected_kind = nothing
     v.selected_id = ""
     v.canvas.selected_name = ""
+    v.canvas.selected_board = false
     v.drawer === :properties && (v.drawer = :none)
   else
     v.selected_kind = kind
     v.selected_id = String(id)
     v.canvas.selected_name = kind === :component ? String(id) : ""
+    v.canvas.selected_board = (kind === :board)
     v.drawer = :properties
   end
   v
 end
 
 has_selection(v::CircuitView) = v.selected_kind !== nothing && v.selected_kind !== :none
+
+"The browser row currently hovered by the mouse, as `(:component, name)` or `(:board, \"board\")`, or nothing."
+pointed(v::CircuitView) = begin
+  for (key, node) in v.parts
+    (key isa Tuple && length(key) == 2 && key[1] === :press && key[2] isa Tuple && key[2][1] === :row) || continue
+    ishovered(node) || continue
+    part = key[2][2]
+    part === :board && return (:board, "board")
+    part isa Tuple && length(part) == 2 && part[1] === :component && return (:component, String(part[2]))
+  end
+  nothing
+end
+
+"The component name that a 3D glTF node belongs to (from `extras.tscircuit.componentName` or `name`), or empty for the bare board."
+glb_component_name(node) = begin
+  node isa AbstractDict || return ""
+  extras = get(node, "extras", nothing)
+  tc = extras isa AbstractDict ? get(extras, "tscircuit", nothing) : nothing
+  if tc isa AbstractDict
+    cname = get(tc, "componentName", nothing)
+    cname !== nothing && !isempty(string(cname)) && return string(cname)
+  end
+  ""
+end
+
+"Highlight the browser-hovered item in both 2D (`CircuitCanvas`) and 3D (`STLViewer.lit`)."
+light_pointed!(v::CircuitView) = begin
+  p = pointed(v)
+  if p === nothing
+    v.canvas.browser_hover_kind = nothing
+    v.canvas.browser_hover_id = ""
+  else
+    v.canvas.browser_hover_kind = p[1]
+    v.canvas.browser_hover_id = p[2]
+  end
+  if v.viewer3d !== nothing
+    v.viewer3d.lit = p === nothing ? nothing :
+      p[1] === :board ? (node -> isempty(glb_component_name(node))) :
+      begin
+        target = p[2]
+        node -> begin
+          cname = glb_component_name(node)
+          !isempty(cname) ? cname == target : (node isa AbstractDict && string(get(node, "name", "")) == target)
+        end
+      end
+  end
+  v
+end
 
 # --- Ladder toast checks (matching ArchLang.lad) -----------------------------------------
 
@@ -1083,6 +1133,7 @@ busy(v::CircuitView) = v.compiling || v.glb_loading || v.installing_deps || v.ex
 
 describe(v::CircuitView) = begin
   wire_canvas!(v)
+  light_pointed!(v)
   busy(v) && window_of(v) !== nothing && redraw_in!(v, 0.05)
   pal = palette()
   v.canvas.insets = panel_insets(v)
@@ -1118,4 +1169,4 @@ end
 
 export CircuitView, active_result, edited, set_source!, set_page_props!, save_file!,
        save_circuit!, reload_file!, set_mode!, jump_to_line!, export_circuit!, tick!,
-       show_checks!, browsing, compact, act!
+       show_checks!, browsing, compact, act!, pointed, glb_component_name, light_pointed!

@@ -85,6 +85,7 @@ end
   schematic_transform::Union{Nothing,NTuple{6,Float64}} = nothing
   assembly_svg::String = ""
   assembly_view_box::NTuple{4,Float64} = (0.0, 0.0, 800.0, 600.0)
+  assembly_transform::Union{Nothing,NTuple{6,Float64}} = nothing
   components::Vector{ComponentInfo} = ComponentInfo[]
   nets::Vector{NetInfo} = NetInfo[]
   bom::Vector{BomRow} = BomRow[]
@@ -211,6 +212,7 @@ parse_circuit_result(d::AbstractDict) = CircuitResult(
   schematic_transform = as_mat6(get(d, "schematic_transform", nothing)),
   assembly_svg = as_str(get(d, "assembly_svg", "")),
   assembly_view_box = as_box4(get(d, "assembly_view_box", nothing), (0.0, 0.0, 800.0, 600.0)),
+  assembly_transform = as_mat6(get(d, "assembly_transform", nothing)),
   components = ComponentInfo[parse_component_info(x) for x in get(d, "components", Any[]) if x isa AbstractDict],
   nets = NetInfo[parse_net_info(x) for x in get(d, "nets", Any[]) if x isa AbstractDict],
   bom = BomRow[parse_bom_row(x) for x in get(d, "bom", Any[]) if x isa AbstractDict],
