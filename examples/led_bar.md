@@ -34,8 +34,12 @@ export default ({
   const vf = 2.0
   const ohms = Math.max(100, Math.round((vcc - vf) / (target_ma / 1000)))
   const resistance = `${ohms}ohm`
-  const span = Math.max(0, (leds - 1) * pitch)
-  const startX = -span / 2 + 4
+  const leftEdge = -width / 2 + 10
+  const rightEdge = width / 2 - 4
+  const maxSpan = Math.max(0, rightEdge - leftEdge)
+  const step = leds > 1 ? Math.min(pitch, maxSpan / (leds - 1)) : 0
+  const span = Math.max(0, (leds - 1) * step)
+  const startX = leftEdge + (maxSpan - span) / 2
 
   return (
     <board width={width} height={height} title="LED Bar">
@@ -43,8 +47,8 @@ export default ({
         name="J1"
         pinCount={2}
         footprint="pinrow2"
-        pcbX={-width / 2 + 4.5}
-        pcbY={0}
+        pcbX={-width / 2 + 4}
+        pcbY={2}
         schX={-8}
         schY={0}
       />
@@ -52,7 +56,7 @@ export default ({
         name="C1"
         capacitance="100nF"
         footprint="0402"
-        pcbX={-width / 2 + 9.5}
+        pcbX={-width / 2 + 4}
         pcbY={-5}
         schX={-5.5}
         schY={-3}
@@ -61,7 +65,7 @@ export default ({
       <trace from=".C1 > .pin2" to=".J1 > .pin2" />
 
       {Array.from({ length: leds }, (_, i) => {
-        const x = startX + i * pitch
+        const x = startX + i * step
         const sx = -2.5 + i * 3.5
         return (
           <group key={i} pcbX={x} schX={sx}>

@@ -8,7 +8,8 @@
 @use "/Users/jake/Desktop/JuliaLang/Ladder/app/ext_cache" ext_cache_ready ext_graph write_ext_wrapper
 @use "../main" => TSCircuit
 @use "../engine" => CircuitEngine
-@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed!
+@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed! tell_checks!
+@use "../model" CircuitResult CheckIssue
 @use "../inspector" apply_property_edit PropField
 
 const TSCIRCUIT_DIR = normpath(joinpath(@__DIR__, ".."))
@@ -414,6 +415,16 @@ try
       @test spot !== nothing && spot.kind === :sum && spot.expr == "5V"
       @test K.set_page_given!(es, "vcc", "12") == true
       @test es.buf.lines[1] == "Supply rail !`vcc = 12V` powers the board."
+
+      # 5. Multiple failing DRC checks emit toasts that auto-dismiss when checks pass
+      many_bad = CircuitResult(ok=true, diagnostics=[
+        CheckIssue(severity=:error, code="E_TRACE", message="Trace $k is not connected") for k in 1:4
+      ])
+      K.clear_toasts!(e)
+      tell_checks!(v, many_bad)
+      @test length(K.toasts_in(e)) == 4
+      tell_checks!(v, CircuitResult(ok=true, diagnostics=CheckIssue[]))
+      @test isempty(K.toasts_in(e))
     finally
       rm(dir; recursive=true, force=true)
     end

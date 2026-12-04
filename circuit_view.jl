@@ -196,7 +196,7 @@ light_pointed!(v::CircuitView) = begin
   v
 end
 
-# --- Ladder toast checks (matching ArchLang.lad) -----------------------------------------
+# --- Ladder toast checks (matching ArchLang.lad; Ladder stacks multiple toasts) ----------
 
 check_key(d::CheckIssue) = "$(d.code)|$(d.message)"
 check_toast(v::CircuitView, key) = (:tscircuit_check, objectid(v), key)
@@ -1210,4 +1210,5 @@ end
 
 export CircuitView, active_result, edited, set_source!, set_page_props!, save_file!,
        save_circuit!, reload_file!, set_mode!, jump_to_line!, export_circuit!, tick!,
-       show_checks!, browsing, compact, act!, pointed, glb_component_name, light_pointed!
+       show_checks!, browsing, compact, act!, pointed, glb_component_name, light_pointed!,
+       tell_checks!
