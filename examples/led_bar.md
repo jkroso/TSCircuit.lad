@@ -5,11 +5,11 @@ Edit or drag any number in the **Design Inputs** sheet below to resize the PCB, 
 ## Design Inputs
 
 ```sheet
-leds =      4
+leds =      10
 pitch =     9mm
-height =    22mm
-width =     18mm + leds * pitch
-vcc =       5V
+height =    1/2inch
+width =     leds * pitch
+vcc =       3.3V
 target_ma = 10mA
 ```
 
@@ -42,7 +42,7 @@ export default ({
   const startX = leftEdge + (maxSpan - span) / 2
 
   return (
-    <board width={width} height={height} title="LED Bar">
+    <board width={width} height={height} title="LED Bar" routeRemaining={true}>
       <pinheader
         name="J1"
         pinCount={2}
@@ -64,7 +64,7 @@ export default ({
       <trace from=".C1 > .pin1" to=".J1 > .pin1" />
       <trace from=".C1 > .pin2" to=".J1 > .pin2" />
 
-      {Array.from({ length: leds }, (_, i) => {
+      {Array.from({ length: Math.max(0, Math.round(leds)) }, (_, i) => {
         const x = startX + i * step
         const sx = -2.5 + i * 3.5
         return (
@@ -87,9 +87,9 @@ export default ({
               schX={0}
               schY={-2}
             />
-            <trace from=".J1 > .pin1" to={`.R${i + 1} > .pin1`} />
+            <trace from={i === 0 ? ".J1 > .pin1" : `.R${i} > .pin1`} to={`.R${i + 1} > .pin1`} />
             <trace from={`.R${i + 1} > .pin2`} to={`.D${i + 1} > .pin1`} />
-            <trace from={`.D${i + 1} > .pin2`} to=".J1 > .pin2" />
+            <trace from={`.D${i + 1} > .pin2`} to={i === 0 ? ".J1 > .pin2" : `.D${i} > .pin2`} />
           </group>
         )
       })}
@@ -108,7 +108,7 @@ PCB rate =           0.18AUD/cm^2
 Part cost =          0.14AUD
 Placement per pad =  0.02AUD
 Total current =      leds * target_ma
-Total power =        vcc * Total current
+Total power =        convert(W, vcc * Total current)
 PCB per board =      led_bar.area * PCB rate
 Parts per board =    led_bar.parts * Part cost
 Assembly per board = led_bar.pads * Placement per pad
