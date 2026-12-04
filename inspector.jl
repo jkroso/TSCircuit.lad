@@ -3,11 +3,12 @@
 
 @use "github.com/jkroso/Prospects.jl" @def
 @use "github.com/jkroso/MiniFB.jl" KeyPress KeyRelease MouseMove Keys onkey onmouse
-@use "github.com/jkroso/UI.jl" Box Column Row Scroll Text TextInput Icon SemanticUI GrowType Alignment WrapMode width height padding background border radius px describe handled focus onblur window_of ishovered cursor click_starts! click_ends!
+@use "github.com/jkroso/MiniFB.jl/skia" measure_text
+@use "github.com/jkroso/UI.jl" Box Column Row Scroll Text TextInput Icon SemanticUI GrowType Alignment WrapMode width height padding background border radius px describe handled focus onblur window_of ishovered cursor click_starts! click_ends! skia_font
 @use Colors: @colorant_str, RGBA
 @use "./model" ParamSpec BoardInfo ComponentInfo CircuitResult
 @use "./source_edit" format_num can_move_component rewrite_component_pcb_pos rewrite_component_sch_pos rewrite_component_rotation rewrite_component_value rewrite_component_layer delete_component rewrite_board_size rewrite_param_default
-@use "./host" palette dark_theme sans_font ui_label code_input input_code set_input_code!
+@use "./host" palette dark_theme sans_font mono_font ui_label code_input input_code set_input_code!
 @use "./panels" faded mixed panel_colour panel_look word_look menu! menu_width show_tip!
 
 const GROW = GrowType.Grow
@@ -343,15 +344,19 @@ prop_field!(part_fn, host, on_act, key, prop::Symbol, val_text::AbstractString; 
   f
 end
 
-"Estimate a comfortable inspector panel width so long expressions expand horizontally instead of wrapping."
+"Measure the widest field text so the inspector stays at `INSPECTOR_W` until text actually reaches the right edge."
 inspector_panel_width(fields::Vector{PropField}) = begin
-  longest = 0
+  sf = skia_font(mono_font(), 12px, "")
+  max_text = 0.0
   for f in fields
-    n = length(typed_text(f))
-    n > longest && (longest = n)
+    txt = typed_text(f)
+    isempty(txt) && continue
+    w = Float64(measure_text(sf, txt)[1])
+    isempty(f.suffix) || (w += Float64(measure_text(sf, f.suffix)[1]) + 8.0)
+    w > max_text && (max_text = w)
   end
-  # ~8.5px per character at 12px font + label + padding + breathing room
-  need = px(round(Int, 124 + longest * 8.5 + 24))
+  # Exact chrome: 24px card padding + 70px label + 8px row gap + 16px field padding + 2px border = 120px, plus 12px caret margin
+  need = px(ceil(Int, 120.0 + max_text + 12.0))
   clamp(need, INSPECTOR_W, INSPECTOR_MAX_W)
 end
 
@@ -491,7 +496,7 @@ build_properties_drawer(host, source::AbstractString, res::Union{Nothing,Circuit
   end
 
   panel_w = inspector_panel_width(fields)
-  field_room = max(panel_w - LABEL_W - 56px, 120px)
+  field_room = max(panel_w - LABEL_W - 50px, 120px)
   for f in fields
     f.code_box === nothing || (f.code_box.wide = field_room)
   end

@@ -367,7 +367,7 @@ try
       @test wf isa PropField
       @test wf.code_box !== nothing
       @test wf.value_text == "18mm + leds * pitch"
-      @test wf.code_box.wide.value >= 180
+      @test wf.code_box.wide.value >= 145
 
       # 1. Edit `leds` from 4 -> 6 via inspector: propagates to sheet & recalculates `width = 18 + 6*9 = 72`
       prev_ver = v.result_version
