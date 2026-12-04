@@ -50,7 +50,7 @@ export default ({
         pcbX={-width / 2 + 4}
         pcbY={2}
         schX={-8}
-        schY={0}
+        schY={0} pcbRotation="-45deg"
       />
       <capacitor
         name="C1"
@@ -59,7 +59,7 @@ export default ({
         pcbX={-width / 2 + 4}
         pcbY={-5}
         schX={-5.5}
-        schY={-3}
+        schY={-3} pcbRotation={0} layer="top"
       />
       <trace from=".C1 > .pin1" to=".J1 > .pin1" />
       <trace from=".C1 > .pin2" to=".J1 > .pin2" />
@@ -99,6 +99,15 @@ export default ({
 ```
 
 Board size: !`led_bar.width` × !`led_bar.height` (!`led_bar.area`, !`led_bar.layers`-layer FR4) with !`led_bar.parts` parts, !`led_bar.traces` routed traces, and !`led_bar.pads` pads.
+
+## Bill of Materials
+
+The circuit board gives this table its parts, so a change to **leds** adds or takes away resistors and LEDs here too.
+
+```filter
+from: Circuit Board
+show: Qty, Parts, Type, Value
+```
 
 ## Power & Production Estimate
 

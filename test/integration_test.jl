@@ -10,6 +10,7 @@
 @use "../engine" => CircuitEngine
 @use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed! tell_checks!
 @use "../model" CircuitResult CheckIssue
+@use "../view" part_names
 @use "../inspector" apply_property_edit PropField
 @use "../panels" MenuItem
 @use "../source_edit" format_num
@@ -267,8 +268,12 @@ try
       tables = Any[]
       K.block_tables!(TSCircuit.CircuitView, e, fence_i, fence_t, "Parametric LED Bar", tables)
       @test length(tables) == 1
-      @test tables[1].rows[1] == ["Designator", "Type", "Value", "Footprint", "Layer", "PCB X", "PCB Y"]
-      @test length(tables[1].rows) == 7  # header + 6 components
+      @test tables[1].rows[1] == ["Qty", "Parts", "Type", "Value", "Footprint"]
+      @test length(tables[1].rows) == 3  # header + one row for the resistors and one for the LEDs
+      @test tables[1].rows[2][1:4] == ["3", "R1–R3", "resistor", "470Ω"]
+      @test tables[1].rows[3][1:3] == ["3", "D1–D3", "LED"]
+      @test part_names(["R1", "R2", "R3", "R5", "R7", "R8", "J1"]) == "R1–R3, R5, R7, R8, J1"
+      @test part_names(["U1", "TP"]) == "U1, TP"
 
       # Fullscreen expand/collapse (can_fill + full_block)
       @test K.can_fill(v) == true
@@ -325,6 +330,16 @@ try
     @test v.result.board.height ≈ Float64(v.page_props["height"]) atol=0.1
     @test length(v.result.components) == 2 + 2 * leds_n  # J1 + C1 + leds*(R+D)
     @test count(d -> d.severity === :error, v.result.diagnostics) == 0
+
+    # The Bill of Materials filter shows the board's parts, one row for each kind
+    filter_i = findfirst(l -> strip(l) == "```filter", e.buf.lines)
+    @test filter_i !== nothing
+    filter_t = findnext(l -> strip(l) == "```", e.buf.lines, filter_i + 1)
+    bom = K.filter_page_table(e, e.buf.lines[filter_i+1:filter_t-1], K.page_tables(e), filter_i)
+    @test bom !== nothing
+    @test bom[1] == ["Qty", "Parts", "Type", "Value", "Footprint"]
+    @test [r[2] for r in bom[2:end]] == ["J1", "C1", "R1–R$leds_n", "D1–D$leds_n"]
+    @test [r[1] for r in bom[2:end]] == ["1", "1", "$leds_n", "$leds_n"]
 
     # Downstream Power & Production Estimate sheet evaluates cleanly with `led_bar` output bindings
     sheet2_i = findnext(l -> strip(l) == "```sheet", e.buf.lines, fence_t + 1)

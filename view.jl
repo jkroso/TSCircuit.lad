@@ -251,20 +251,64 @@ circuit_block_names(res::Union{Nothing,CircuitResult}) = begin
   Tuple{String,String}[(circuit_var_name(res), expr)]
 end
 
-"Build a headed Bill of Materials table `Vector{Vector{String}}` from a compiled `CircuitResult`."
+"The words for a kind of part, like `pin header` for `simple_pin_header`, and `LED` for `simple_led`"
+part_kind(ftype::AbstractString) = begin
+  words = replace(replace(String(ftype), r"^simple_" => ""), '_' => ' ')
+  lowercase(words) in ("led", "ic", "mosfet", "usb c", "usb") ? uppercase(words) : words
+end
+
+"""
+The names of some parts as a BOM writes them: a run of numbers with the same
+letters before them is one range, like `R1–R5`, and commas go between the rest.
+"""
+part_names(names) = begin
+  by_letters = Dict{String,Vector{Int}}()
+  letters_order = String[]
+  others = String[]
+  for n in names
+    m = match(r"^(\D*)(\d+)$", n)
+    if m === nothing
+      push!(others, n)
+    else
+      haskey(by_letters, m[1]) || push!(letters_order, m[1])
+      push!(get!(Vector{Int}, by_letters, m[1]), parse(Int, m[2]))
+    end
+  end
+  out = String[]
+  for letters in letters_order
+    nums = sort(unique(by_letters[letters]))
+    i = 1
+    while i <= length(nums)
+      j = i
+      while j < length(nums) && nums[j+1] == nums[j] + 1
+        j += 1
+      end
+      push!(out, j - i >= 2 ? "$letters$(nums[i])–$letters$(nums[j])" :
+                 j > i ? "$letters$(nums[i]), $letters$(nums[j])" : "$letters$(nums[i])")
+      i = j + 1
+    end
+  end
+  join(vcat(out, others), ", ")
+end
+
+"""
+The Bill of Materials of a compiled `CircuitResult`, as a table with its names
+in the first row. Parts of the same kind, value and footprint share a row, with
+how many there are and their names: five 130Ω resistors are one row, `R1–R5`.
+The rows are in the order of each kind's first part.
+"""
 bom_table_rows(res::Union{Nothing,CircuitResult}) = begin
   (res === nothing || !res.ok || isempty(res.components)) && return Vector{String}[]
-  rows = Vector{String}[["Designator", "Type", "Value", "Footprint", "Layer", "PCB X", "PCB Y"]]
+  order = Tuple{String,String,String}[]
+  names = Dict{Tuple{String,String,String},Vector{String}}()
   for c in res.components
-    push!(rows, String[
-      c.name,
-      replace(c.ftype, "simple_" => ""),
-      c.value,
-      c.footprint,
-      c.layer,
-      "$(format_num(c.pcb_x)) mm",
-      "$(format_num(c.pcb_y)) mm",
-    ])
+    k = (part_kind(c.ftype), c.value, c.footprint)
+    haskey(names, k) || push!(order, k)
+    push!(get!(Vector{String}, names, k), c.name)
+  end
+  rows = Vector{String}[["Qty", "Parts", "Type", "Value", "Footprint"]]
+  for k in order
+    push!(rows, String[string(length(names[k])), part_names(names[k]), k...])
   end
   rows
 end
@@ -870,7 +914,7 @@ end
 
 export CircuitExtFile, TsxFile, CircuitFile, is_circuit_file,
        CircuitExportFormat, CIRCUIT_EXPORT_FORMATS,
-       declared_param_names, collect_page_props, circuit_block_names, bom_table_rows,
+       declared_param_names, collect_page_props, circuit_block_names, bom_table_rows, part_names, part_kind,
        active_circuit_view, has_active_circuit,
        export_circuit_cmd!, check_circuit_cmd!, new_circuit_board!, install_tscircuit_compiler!,
        tscircuit_tick!, register!
