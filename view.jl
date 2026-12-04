@@ -9,6 +9,7 @@
 @use "./host" LADDER set_ladder! has_ladder ladder palette surface_back ui_label host_editor rasterize_svg forget_svg! notify_news! notify_toast!
 @use "./canvas" svg_cache_dir
 @use "./circuit_view" CircuitView active_result edited set_source! set_page_props! save_file! reload_file! export_circuit! tick! show_checks!
+@use "./agent" => Agent
 
 const CircuitExtFile = Union{FS.File{:circuit}, FS.File{:CIRCUIT}, FS.File{:tscircuit}, FS.File{:TSCIRCUIT}}
 const TsxFile = Union{FS.File{:tsx}, FS.File{:TSX}}
@@ -867,6 +868,12 @@ install_methods!(L::Module) = begin
   isdefined(L, :leave_file_view!) && Core.eval(@__MODULE__, :($L.leave_file_view!(e, o::CircuitFile) = is_circuit_file(o) ? circuit_leave_file!(e, string(o.path)) : nothing))
   isdefined(L, :reload_file_view!) && Core.eval(@__MODULE__, :($L.reload_file_view!(e, o::CircuitFile) = is_circuit_file(o) ? circuit_reload_file!(e, string(o.path)) : nothing))
   isdefined(L, :file_preview) && Core.eval(@__MODULE__, :($L.file_preview(l, o::CircuitFile, note) = circuit_file_preview(l, o, note)))
+  # What a board says to the agent beside it, and the functions that it gives the agent's code: see agent.jl
+  isdefined(L, :Offer) && Core.eval(@__MODULE__, quote
+    $L.Offer.about(v::CircuitView) = Agent.about(v)
+    $L.Offer.status(v::CircuitView) = Agent.status(v)
+    $L.Offer.tools(v::CircuitView) = $L.Offer.Tool[$L.Offer.Tool(f, use, does) for (f, use, does) in Agent.TOOLS]
+  end)
   METHODS_LADDER[] = L
   nothing
 end
