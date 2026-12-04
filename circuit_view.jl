@@ -545,10 +545,8 @@ tick!(v::CircuitView, e=nothing) = begin
   end
   if got_res !== nothing
     key_h, res, err = got_res
-    if isempty(strip(v.source))
-      v.compiling = false
-    elseif key_h == compile_key(v)
-      v.compiling = false
+    v.compiling = false
+    if !isempty(strip(v.source)) && key_h == compile_key(v)
       v.result = res
       if res !== nothing && res.ok
         v.last_good = res
@@ -577,10 +575,8 @@ tick!(v::CircuitView, e=nothing) = begin
   end
   if got_glb !== nothing
     g_key, payload, err = got_glb
-    if isempty(strip(v.source))
-      v.glb_loading = false
-    elseif g_key == compile_key(v)
-      v.glb_loading = false
+    v.glb_loading = false
+    if !isempty(strip(v.source)) && g_key == compile_key(v)
       bytes = payload isa GlbData ? payload.bytes : payload isa Vector{UInt8} ? payload : UInt8[]
       if !isempty(bytes)
         first_model = v.glb_bytes === nothing
@@ -649,10 +645,10 @@ tick!(v::CircuitView, e=nothing) = begin
     dispatch_compile!(v)
   end
 
-  # 6. Lazy 3D GLB build only when 3D view is active
+  # 6. Lazy 3D GLB build only when 3D view is active (coalesces in-flight jobs if params change)
   if needs_3d(v) && !isempty(strip(v.source))
     h = compile_key(v)
-    if h != v.glb_hash && h != v.glb_requested_hash && !v.glb_loading
+    if h != v.glb_hash && h != v.glb_requested_hash
       if v.result === nothing || v.result.ok
         dispatch_glb!(v, h)
       end
