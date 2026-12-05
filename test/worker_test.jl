@@ -1,4 +1,7 @@
 @use Test: @test, @testset
+@use "../../Ladder/ext_kit" => ExtKit
+@use "../host" set_ladder!
+set_ladder!(ExtKit)
 @use "../engine" => Engine
 @use "../model" CircuitResult ParamSpec ComponentInfo
 

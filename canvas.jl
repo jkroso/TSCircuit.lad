@@ -7,7 +7,7 @@
 @use Colors: @colorant_str, RGBA
 @use "./model" ComponentInfo CircuitResult
 @use "./source_edit" can_move_component rewrite_component_pcb_pos rewrite_component_sch_pos snap_coord format_num
-@use "./host" palette surface_back sans_font parse_svg draw_svg
+@use "./host" palette surface_back sans_font parse_svg draw_svg touch_lru! fit_transform zoom_viewport! fit_viewport! sk_paint draw_round_rect draw_pill_badge
 
 svg_cache_dir() = joinpath(tempdir(), "tscircuit_ladder_svg")
 const MAX_SVG_CACHE = 12
@@ -67,17 +67,6 @@ end
 
 # --- Vector SVG parse cache --------------------------------------------------------------
 
-touch_lru!(list::Vector{String}, item::String, max_size::Int, on_evict) = begin
-  idx = findfirst(==(item), list)
-  idx !== nothing && deleteat!(list, idx)
-  push!(list, item)
-  while length(list) > max_size
-    old = popfirst!(list)
-    on_evict(old)
-  end
-  item
-end
-
 active_svg_and_box(res::Union{Nothing,CircuitResult}, mode::Symbol) = begin
   res === nothing && return ("", (0.0, 0.0, 800.0, 600.0), nothing)
   if mode === :schematic
@@ -123,39 +112,13 @@ set_canvas_mode!(c::CircuitCanvas, mode::Symbol) = begin
   c
 end
 
-fit_view!(c::CircuitCanvas) = begin
-  c.fit = true
-  c.zoom = 1.0
-  c.pan_x = 0.0
-  c.pan_y = 0.0
-  c
-end
+fit_view!(c::CircuitCanvas) = fit_viewport!(c)
 
 # --- Camera & coordinate transforms ------------------------------------------------------
 
 svg_to_screen_transform(c::CircuitCanvas, bx::Float64, by::Float64, bw::Float64, bh::Float64) = begin
   _, vb, _ = active_svg_and_box(c.result, c.view_mode)
-  vx, vy, vw, vh = vb
-  vw <= 0.0 && (vw = 800.0)
-  vh <= 0.0 && (vh = 600.0)
-  top_in, right_in, bot_in, left_in = c.insets
-  avail_x = bx + left_in + FIT_PADDING
-  avail_y = by + top_in + FIT_PADDING
-  avail_w = max(40.0, bw - left_in - right_in - 2.0 * FIT_PADDING)
-  avail_h = max(40.0, bh - top_in - bot_in - 2.0 * FIT_PADDING)
-  base_scale = min(avail_w / vw, avail_h / vh)
-  cx = avail_x + avail_w / 2.0
-  cy = avail_y + avail_h / 2.0
-  if c.fit
-    scale = base_scale
-    ox = cx - (vw * scale) / 2.0
-    oy = cy - (vh * scale) / 2.0
-    return (scale, ox, oy, vx, vy, vw, vh)
-  end
-  scale = base_scale * c.zoom
-  ox = cx - (vw * scale) / 2.0 + c.pan_x
-  oy = cy - (vh * scale) / 2.0 + c.pan_y
-  (scale, ox, oy, vx, vy, vw, vh)
+  fit_transform(vb, bx, by, bw, bh; insets=c.insets, padding=FIT_PADDING, fit=c.fit, zoom=c.zoom, pan_x=c.pan_x, pan_y=c.pan_y)
 end
 
 world_to_svg(mat::NTuple{6,Float64}, wx::Float64, wy::Float64) =
@@ -228,88 +191,8 @@ hit_component(c::CircuitCanvas, sx::Float64, sy::Float64) = begin
 end
 
 zoom_at!(c::CircuitCanvas, factor::Real, mx::Float64, my::Float64) = begin
-  bx, by, bw, bh = c.last_box
-  (bw > 0.0 && bh > 0.0) || return c
-  old_tr = svg_to_screen_transform(c, bx, by, bw, bh)
-  old_scale, old_ox, old_oy, vx, vy, vw, vh = old_tr
-  svg_x = vx + (mx - old_ox) / max(old_scale, 1e-9)
-  svg_y = vy + (my - old_oy) / max(old_scale, 1e-9)
-
-  new_zoom = clamp((c.fit ? 1.0 : c.zoom) * Float64(factor), MIN_ZOOM, MAX_ZOOM)
-  c.fit = false
-  c.zoom = new_zoom
-
-  top_in, right_in, bot_in, left_in = c.insets
-  avail_x = bx + left_in + FIT_PADDING
-  avail_y = by + top_in + FIT_PADDING
-  avail_w = max(40.0, bw - left_in - right_in - 2.0 * FIT_PADDING)
-  avail_h = max(40.0, bh - top_in - bot_in - 2.0 * FIT_PADDING)
-  base_scale = min(avail_w / vw, avail_h / vh)
-  new_scale = base_scale * new_zoom
-  cx = avail_x + avail_w / 2.0
-  cy = avail_y + avail_h / 2.0
-  base_ox = cx - (vw * new_scale) / 2.0
-  base_oy = cy - (vh * new_scale) / 2.0
-  c.pan_x = mx - (svg_x - vx) * new_scale - base_ox
-  c.pan_y = my - (svg_y - vy) * new_scale - base_oy
-  c
-end
-
-# --- Skia drawing helpers (matching ArchLang.lad) ----------------------------------------
-
-sk_paint(colour, wide::Real=0.0) = begin
-  p = Skia.sk_paint_new()
-  Skia.sk_paint_set_antialias(p, true)
-  Skia.sk_paint_set_color(p, sk_color(colour))
-  Skia.sk_paint_set_style(p, wide > 0 ? Skia.SK_PAINT_STYLE_STROKE : Skia.SK_PAINT_STYLE_FILL)
-  if wide > 0
-    Skia.sk_paint_set_stroke_width(p, Float32(wide))
-    Skia.sk_paint_set_stroke_join(p, Skia.SK_STROKE_JOIN_ROUND)
-    Skia.sk_paint_set_stroke_cap(p, Skia.SK_STROKE_CAP_ROUND)
-  end
-  p
-end
-
-draw_round_rect(ctx, x, y, w, h, r; fill=nothing, stroke=nothing, wide=1.0, dashed=false) = begin
-  path = Skia.sk_path_new()
-  rect = Ref(Skia.sk_rect_t(Float32(x), Float32(y), Float32(x + w), Float32(y + h)))
-  Skia.sk_path_add_rounded_rect(path, rect, Float32(r), Float32(r), Skia.SK_PATH_DIRECTION_CW)
-  if fill !== nothing
-    p = sk_paint(fill)
-    Skia.sk_canvas_draw_path(ctx, path, p)
-    Skia.sk_paint_delete(p)
-  end
-  if stroke !== nothing
-    p = sk_paint(stroke, wide)
-    if dashed
-      dashes = Float32[6, 4]
-      eff = Skia.sk_path_effect_create_dash(dashes, Cint(2), 0f0)
-      Skia.sk_paint_set_path_effect(p, eff)
-      Skia.sk_path_effect_unref(eff)
-    end
-    Skia.sk_canvas_draw_path(ctx, path, p)
-    Skia.sk_paint_delete(p)
-  end
-  Skia.sk_path_delete(path)
-end
-
-draw_pill_badge(ctx, text::AbstractString, ax::Real, ay::Real, bounds::NTuple{4,Float64};
-                bg=RGBA(0.11, 0.12, 0.14, 0.90), fg=colorant"white", font_size::Real=11.0) = begin
-  isempty(text) && return
-  sf = skia_font(sans_font(), px(font_size), "Semibold")
-  tw = Float64(measure_text(sf, String(text))[1])
-  pw = tw + 14.0
-  ph = 21.0
-  bx = clamp(Float64(ax) + 12.0, bounds[1] + 8.0, max(bounds[1] + 8.0, bounds[1] + bounds[3] - pw - 8.0))
-  by = clamp(Float64(ay) - ph - 8.0, bounds[2] + 8.0, max(bounds[2] + 8.0, bounds[2] + bounds[4] - ph - 8.0))
-  draw_round_rect(ctx, bx, by, pw, ph, 6.0; fill=bg)
-  paint = sk_paint(fg)
-  blob = Skia.sk_textblob_make_from_string(String(text), sf.raw, Skia.SK_TEXT_ENCODING_UTF8)
-  if blob != C_NULL
-    Skia.sk_canvas_draw_text_blob(ctx, blob, Float32(bx + 7.0), Float32(by + 14.5), paint)
-    Skia.sk_textblob_unref(blob)
-  end
-  Skia.sk_paint_delete(paint)
+  _, vb, _ = active_svg_and_box(c.result, c.view_mode)
+  zoom_viewport!(c, factor, mx, my, vb; padding=FIT_PADDING, min_zoom=MIN_ZOOM, max_zoom=MAX_ZOOM)
 end
 
 # --- UI.jl SemanticUI interface ----------------------------------------------------------

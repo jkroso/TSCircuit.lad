@@ -1,7 +1,4 @@
-@use "github.com/jkroso/UI.jl" Text WrapMode px image_source forget_image!
-@use "github.com/jkroso/UI.jl/Interface/objc" libobjc cls sel msg nsstring jstring with_pool
-@use "github.com/jkroso/MiniFB.jl" Keys
-@use Skia
+@use "github.com/jkroso/UI.jl" Text WrapMode px forget_image!
 @use Colors: @colorant_str, RGBA
 
 const LADDER = Ref{Any}(nothing)
@@ -40,6 +37,8 @@ const FALLBACK_PALETTE = (
 const DEFAULT_SANS = isfile("/System/Library/Fonts/SFNS.ttf") ? ".SF NS" : "Helvetica"
 const DEFAULT_MONO = isfile("/System/Library/Fonts/SFNSMono.ttf") ? ".SF NS Mono" : "Menlo"
 
+kit_has(sym::Symbol) = has_ladder() && isdefined(ladder(), sym)
+
 palette() = has_ladder() ? ladder().colours : FALLBACK_PALETTE
 dark_theme() = has_ladder() ? Bool(ladder().dark_page()) : false
 surface_back() = has_ladder() ? ladder().takeoff_back() : FALLBACK_PALETTE.bg
@@ -62,28 +61,21 @@ rasterize_svg(path::AbstractString, side::Integer) = begin
 end
 
 parse_svg(svg::AbstractString) = begin
-  (has_ladder() && !isempty(svg)) || return nothing
-  L = ladder()
-  isdefined(L, :parse_svg) || return nothing
-  try L.parse_svg(String(svg)) catch; nothing end
+  (kit_has(:parse_svg) && !isempty(svg)) || return nothing
+  try ladder().parse_svg(String(svg)) catch; nothing end
 end
 
 draw_svg(ctx, parsed, x, y, w, h; alpha::Real=1.0) = begin
-  (has_ladder() && parsed !== nothing) || return false
-  L = ladder()
-  isdefined(L, :draw_svg) || return false
-  L.draw_svg(ctx, parsed, x, y, w, h; alpha=alpha)
+  (kit_has(:draw_svg) && parsed !== nothing) || return false
+  ladder().draw_svg(ctx, parsed, x, y, w, h; alpha=alpha)
   true
 end
 
 forget_svg!(key::AbstractString) = begin
   isempty(key) && return nothing
-  if has_ladder()
-    L = ladder()
-    if isdefined(L, :forget_picture)
-      try L.forget_picture(String(key)) catch end
-      return nothing
-    end
+  if kit_has(:forget_picture)
+    try ladder().forget_picture(String(key)) catch end
+    return nothing
   end
   try forget_image!(String(key)) catch end
   nothing
@@ -107,80 +99,41 @@ notify_untoast!(key; in_window=nothing) = begin
   nothing
 end
 
-"Ladder's own field of code, holding `text`, or nothing outside Ladder."
 code_input(text::AbstractString; workspace=nothing) =
-  (has_ladder() && isdefined(ladder(), :code_field)) ? ladder().code_field(String(text); workspace=workspace) : nothing
+  kit_has(:code_field) ? ladder().code_field(String(text); workspace=workspace) : nothing
 input_code(box) = ladder().field_code(box)
 set_input_code!(box, text::AbstractString) = (ladder().set_field_code!(box, String(text)); box)
 
-choose_save_path(w, default_name::AbstractString; dir::AbstractString="") = begin
-  (Sys.isapple() && w !== nothing && hasproperty(w, :glfw) && !isempty(w.glfw)) || return nothing
-  path = try
-    with_pool() do
-      panel = msg(cls("NSSavePanel"), "savePanel")
-      isempty(default_name) || msg(panel, "setNameFieldStringValue:", nsstring(String(default_name)))
-      if !isempty(dir) && isdir(dir)
-        msg(panel, "setDirectoryURL:", msg(cls("NSURL"), "fileURLWithPath:", nsstring(abspath(String(dir)))))
-      end
-      ccall((:objc_msgSend, libobjc), Int, (Ptr{Cvoid}, Ptr{Cvoid}), panel, sel("runModal")) == 1 || return nothing
-      jstring(msg(msg(panel, "URL"), "path"))
-    end
-  catch
-    nothing
-  end
-  if hasproperty(w, :keys) && (Keys.mouse_left in w.keys)
-    w.keys ⊻= Keys.mouse_left
-  end
-  path
-end
+choose_save_path(w, default_name::AbstractString; dir::AbstractString="") =
+  kit_has(:choose_save_path) ? ladder().choose_save_path(w, default_name; dir=dir) : nothing
 
-save_host_page!(node) = begin
-  has_ladder() || return false
-  host = host_editor(node)
-  host === nothing && return false
-  L = ladder()
-  isdefined(L, :save_page!) || return false
-  L.save_page!(host)
-  true
-end
+save_host_page!(node) =
+  kit_has(:save_host_page!) ? ladder().save_host_page!(ladder(), node) : false
 
-toggle_fullscreen!(v, on::Bool) = begin
-  if has_ladder()
-    L = ladder()
-    if host_editor(v) !== nothing
-      return L.full!(v, on)
-    end
-  end
-  v.full = on
-  nothing
-end
+toggle_fullscreen!(v, on::Bool) =
+  kit_has(:toggle_fullscreen!) ? ladder().toggle_fullscreen!(ladder(), v, on) : (v.full = on; nothing)
 
 export_png_fallback(svg_path::AbstractString, out_path::AbstractString; side::Integer=2400) = begin
-  key = rasterize_svg(svg_path, side)
-  key === nothing && error("PNG export requires macOS SVG rasterization")
-  try
-    src = image_source(key)
-    (src === nothing || src.raw == C_NULL) && error("Could not rasterize SVG for PNG export")
-    data = Skia.sk_encode_png(C_NULL, src.raw, Int32(6))
-    data == C_NULL && error("Skia failed to encode PNG")
-    try
-      len = Skia.sk_data_get_size(data)
-      ptr = Ptr{UInt8}(Skia.sk_data_get_data(data))
-      bytes = copy(unsafe_wrap(Array, ptr, Int(len)))
-      mkpath(dirname(abspath(out_path)))
-      write(out_path, bytes)
-    finally
-      Skia.sk_data_unref(data)
-    end
-  finally
-    forget_svg!(key)
-  end
-  out_path
+  kit_has(:export_svg_png) || error("PNG export requires macOS SVG rasterization")
+  ladder().export_svg_png(svg_path, out_path; side=side, rasterize=rasterize_svg, forget=forget_svg!)
 end
+
+touch_lru!(list::Vector{T}, item::T, max_size::Int, on_evict=nothing) where T =
+  ladder().touch_lru!(list, item, max_size, on_evict)
+
+fit_transform(vb, bx, by, bw, bh; kwargs...) = ladder().fit_transform(vb, bx, by, bw, bh; kwargs...)
+zoom_viewport!(v, factor, sx, sy, vb; kwargs...) = ladder().zoom_viewport!(v, factor, sx, sy, vb; kwargs...)
+fit_viewport!(v) = ladder().fit_viewport!(v)
+sk_paint(colour, wide::Real=0.0) = ladder().sk_paint(colour, wide)
+draw_round_rect(ctx, x, y, w, h, r; kwargs...) = ladder().draw_round_rect(ctx, x, y, w, h, r; kwargs...)
+draw_pill_badge(ctx, text, ax, ay, bounds; kwargs...) =
+  ladder().draw_pill_badge(ctx, text, ax, ay, bounds; font_family=sans_font(), kwargs...)
 
 export LADDER, set_ladder!, has_ladder, ladder, FALLBACK_PALETTE,
        palette, dark_theme, surface_back, sans_font, mono_font, ui_label,
        host_editor, rasterize_svg, forget_svg!, parse_svg, draw_svg,
        notify_news!, notify_toast!, notify_untoast!,
        choose_save_path, save_host_page!, toggle_fullscreen!, export_png_fallback,
-       code_input, input_code, set_input_code!
+       code_input, input_code, set_input_code!,
+       touch_lru!, fit_transform, zoom_viewport!, fit_viewport!,
+       sk_paint, draw_round_rect, draw_pill_badge

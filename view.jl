@@ -6,7 +6,7 @@
 @use "./engine" => Engine
 @use "./source_edit" slugify_name starter_circuit format_num
 @use "./syntax" tscircuit_language
-@use "./host" LADDER set_ladder! has_ladder ladder palette surface_back ui_label host_editor rasterize_svg forget_svg! notify_news! notify_toast!
+@use "./host" LADDER set_ladder! has_ladder ladder palette surface_back ui_label host_editor rasterize_svg forget_svg! notify_news! notify_toast! touch_lru!
 @use "./canvas" svg_cache_dir
 @use "./circuit_view" CircuitView active_result edited set_source! set_page_props! save_file! reload_file! export_circuit! tick! show_checks!
 @use "./agent" => Agent
@@ -43,10 +43,7 @@ const METHODS_LADDER = Ref{Any}(nothing)
 const PREVIEW_SVG_FILES = String[]
 const PREVIEW_SVG_KEYS = String[]
 const MAX_PREVIEW_CACHE = 8
-const PREVIEW_LOCK = ReentrantLock()
-const PREVIEW_JOBS = Dict{Tuple{String,String},Any}()
-const PREVIEW_JOB_ORDER = Tuple{String,String}[]
-const MAX_PREVIEW_JOBS = 64
+const PREVIEW_QUEUE_REF = Ref{Any}(nothing)
 const CMD_DEPS_LOCK = ReentrantLock()
 const CMD_DEPS_PENDING = Ref{Any}(nothing)
 const CMD_DEPS_ACTIVE = Ref{Bool}(false)
@@ -230,7 +227,7 @@ end
 cached_circuit_for_source(src::AbstractString; props::AbstractDict=Dict{String,Any}()) = begin
   s = String(src)
   isempty(strip(s)) && return nothing
-  Engine.cache_get(Engine.COMPILE_CACHE, Engine.source_hash(s; props=props))
+  Engine.cached_compile(Engine.source_hash(s; props=props))
 end
 
 circuit_var_name(res::CircuitResult) = begin
@@ -617,15 +614,12 @@ circuit_reload_file!(e, path::AbstractString) = begin
   nothing
 end
 
-touch_preview_lru!(list::Vector{String}, item::String, on_evict) = begin
-  idx = findfirst(==(item), list)
-  idx !== nothing && deleteat!(list, idx)
-  push!(list, item)
-  while length(list) > MAX_PREVIEW_CACHE
-    old = popfirst!(list)
-    on_evict(old)
-  end
-  item
+preview_queue() = begin
+  q = PREVIEW_QUEUE_REF[]
+  q === nothing || return q
+  q = ladder().PreviewQueue(max_jobs=64)
+  PREVIEW_QUEUE_REF[] = q
+  q
 end
 
 preview_svg_key(res::CircuitResult) = begin
@@ -639,10 +633,10 @@ preview_svg_key(res::CircuitResult) = begin
     write(tmp, res.pcb_svg)
     mv(tmp, path; force=true)
   end
-  touch_preview_lru!(PREVIEW_SVG_FILES, path, old -> rm(old; force=true))
+  touch_lru!(PREVIEW_SVG_FILES, path, MAX_PREVIEW_CACHE, old -> rm(old; force=true))
   key = rasterize_svg(path, 800)
   key === nothing && return nothing
-  touch_preview_lru!(PREVIEW_SVG_KEYS, String(key), forget_svg!)
+  touch_lru!(PREVIEW_SVG_KEYS, String(key), MAX_PREVIEW_CACHE, forget_svg!)
   key
 end
 
@@ -653,35 +647,27 @@ circuit_file_preview(l, o, note) = begin
   src = try read(path, String) catch; return nothing end
   isempty(strip(src)) && return nothing
   h = Engine.source_hash(src)
-  res = Engine.cache_get(Engine.COMPILE_CACHE, h)
+  res = Engine.cached_compile(h)
   if res === nothing
     if Engine.deps_installed() && Engine.find_js_runtime() !== nothing
       job_key = (path, h)
-      should_launch = lock(PREVIEW_LOCK) do
-        haskey(PREVIEW_JOBS, job_key) && return false
-        PREVIEW_JOBS[job_key] = :pending
-        push!(PREVIEW_JOB_ORDER, job_key)
-        while length(PREVIEW_JOB_ORDER) > MAX_PREVIEW_JOBS
-          delete!(PREVIEW_JOBS, popfirst!(PREVIEW_JOB_ORDER))
-        end
-        true
+      L = ladder()
+      st = L.preview_request!(preview_queue(), job_key, () -> Engine.compile_sync(src); on_ready=(_, _) -> begin
+        wake = isdefined(L, :STARTUP_WAKE) ? L.STARTUP_WAKE[] : C_NULL
+        wake != C_NULL && ccall(wake, Cvoid, ())
+      end)
+      if st[1] === :ready && st[2] isa CircuitResult
+        res = st[2]
+      else
+        note(st[1] === :error ? "Circuit preview unavailable" : "Compiling circuit preview…")
+        return Box(padding(12px), radius(6px), background(surface_back()),
+                   ui_label(st[1] === :error ? "Circuit preview unavailable" : "Circuit preview loading…", 12px; color=palette().dim))
       end
-      if should_launch
-        Engine.request_compile!(job_key, src) do compiled, _
-          lock(PREVIEW_LOCK) do
-            PREVIEW_JOBS[job_key] = compiled
-          end
-          L = LADDER[]
-          wake = (L !== nothing && isdefined(L, :STARTUP_WAKE)) ? L.STARTUP_WAKE[] : C_NULL
-          wake != C_NULL && ccall(wake, Cvoid, ())
-        end
-      end
-      note("Compiling circuit preview…")
     else
       note("TSCircuit board")
+      return Box(padding(12px), radius(6px), background(surface_back()),
+                 ui_label("Circuit preview loading…", 12px; color=palette().dim))
     end
-    return Box(padding(12px), radius(6px), background(surface_back()),
-               ui_label("Circuit preview loading…", 12px; color=palette().dim))
   end
 
   if res.ok && res.board !== nothing
