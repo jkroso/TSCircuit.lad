@@ -262,6 +262,39 @@ remember!(v::CircuitView, s::AbstractString) = begin
   v
 end
 
+"The text `s` with a line feed alone at the end of each line"
+plain(s::AbstractString) = replace(s, "\r\n" => "\n")
+
+"""
+The steps that Undo and Redo take in the board of a file, as `(text, undo,
+redo)`, for the file's text: see Ladder's `file_view_history`.
+"""
+history(v::CircuitView) = (plain(v.kept), map(plain, v.undo), map(plain, v.redo))
+
+"""
+Take the steps that ⌘Z takes in the file's text, which is `text` now, so that
+Undo in the board takes back a change to the text.
+"""
+history!(v::CircuitView, text, undo, redo) = begin
+  v.kept = String(text)
+  v.undo, v.redo = String[String(s) for s in undo], String[String(s) for s in redo]
+  length(v.undo) > UNDO_MOST && deleteat!(v.undo, 1:length(v.undo)-UNDO_MOST)
+  v
+end
+
+"""
+Read the file of the board again when its page comes back from the file's
+text or its bytes. The steps that Undo takes stay. A change that the board
+doesn't know, like one to the file's bytes, is one more step.
+"""
+reread_file!(v::CircuitView) = begin
+  was, undo, redo = v.kept, copy(v.undo), copy(v.redo)
+  reload_file!(v)
+  v.undo, v.redo = undo, redo
+  plain(was) == plain(v.kept) || (push!(v.undo, was); empty!(v.redo))
+  v
+end
+
 can_undo(v::CircuitView) = v.block_mode ? (e = host_editor(v); e !== nothing && hasproperty(e, :buf) && !isempty(e.buf.undo)) : !isempty(v.undo)
 can_redo(v::CircuitView) = v.block_mode ? (e = host_editor(v); e !== nothing && hasproperty(e, :buf) && !isempty(e.buf.redo)) : !isempty(v.redo)
 
@@ -1211,6 +1244,6 @@ describe(v::CircuitView) = begin
 end
 
 export CircuitView, active_result, edited, set_source!, set_page_props!, save_file!,
-       save_circuit!, reload_file!, set_mode!, jump_to_line!, export_circuit!, tick!,
+       save_circuit!, reload_file!, reread_file!, history, history!, set_mode!, jump_to_line!, export_circuit!, tick!,
        show_checks!, browsing, compact, act!, pointed, glb_component_name, light_pointed!,
        tell_checks!

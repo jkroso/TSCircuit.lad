@@ -8,7 +8,7 @@
 @use "./syntax" tscircuit_language
 @use "./host" LADDER set_ladder! has_ladder ladder palette surface_back ui_label host_editor rasterize_svg forget_svg! notify_news! notify_toast! touch_lru!
 @use "./canvas" svg_cache_dir
-@use "./circuit_view" CircuitView active_result edited set_source! set_page_props! save_file! reload_file! export_circuit! tick! show_checks!
+@use "./circuit_view" CircuitView active_result edited set_source! set_page_props! save_file! reload_file! reread_file! history history! export_circuit! tick! show_checks!
 @use "./agent" => Agent
 
 const CircuitExtFile = Union{FS.File{:circuit}, FS.File{:CIRCUIT}, FS.File{:tscircuit}, FS.File{:TSCIRCUIT}}
@@ -609,10 +609,16 @@ circuit_reload_file!(e, path::AbstractString) = begin
   p = String(path)
   v = get(e.nodes, (:tscircuit_file, p), nothing)
   if v isa CircuitView && isfile(p)
-    reload_file!(v)
+    reread_file!(v)
   end
   nothing
 end
+
+"The steps that Undo takes in the board of the file at `path`, for the file's text: see Ladder's `file_view_history`"
+circuit_file_history(e, path::AbstractString) = history(circuit_file_view(e, path))
+
+"Take the steps that ⌘Z takes in the text of the file at `path`: see Ladder's `file_view_history!`"
+circuit_file_history!(e, path::AbstractString, text, undo, redo) = (history!(circuit_file_view(e, path), text, undo, redo); nothing)
 
 preview_queue() = begin
   q = PREVIEW_QUEUE_REF[]
@@ -853,6 +859,9 @@ install_methods!(L::Module) = begin
   isdefined(L, :file_view_label) && Core.eval(@__MODULE__, :($L.file_view_label(o::CircuitFile) = is_circuit_file(o) ? "the circuit board for the file" : ""))
   isdefined(L, :leave_file_view!) && Core.eval(@__MODULE__, :($L.leave_file_view!(e, o::CircuitFile) = is_circuit_file(o) ? circuit_leave_file!(e, string(o.path)) : nothing))
   isdefined(L, :reload_file_view!) && Core.eval(@__MODULE__, :($L.reload_file_view!(e, o::CircuitFile) = is_circuit_file(o) ? circuit_reload_file!(e, string(o.path)) : nothing))
+  # One list of the steps that ⌘Z takes goes between the file's text and its view
+  isdefined(L, :file_view_history) && Core.eval(@__MODULE__, :($L.file_view_history(e, o::CircuitFile) = is_circuit_file(o) ? circuit_file_history(e, string(o.path)) : nothing))
+  isdefined(L, :file_view_history!) && Core.eval(@__MODULE__, :($L.file_view_history!(e, o::CircuitFile, text, undo, redo) = is_circuit_file(o) ? circuit_file_history!(e, string(o.path), text, undo, redo) : nothing))
   isdefined(L, :file_preview) && Core.eval(@__MODULE__, :($L.file_preview(l, o::CircuitFile, note) = circuit_file_preview(l, o, note)))
   # What a board says to the agent beside it, and the functions that it gives the agent's code: see agent.jl
   isdefined(L, :Offer) && Core.eval(@__MODULE__, quote

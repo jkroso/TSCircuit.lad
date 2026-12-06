@@ -8,7 +8,7 @@
 @use "/Users/jake/Desktop/JuliaLang/Ladder/app/ext_cache" ext_cache_ready ext_graph write_ext_wrapper
 @use "../main" => TSCircuit
 @use "../engine" => CircuitEngine
-@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed! tell_checks!
+@use "../circuit_view" set_source! set_mode! tick! act! browsing show_checks! pointed glb_component_name light_pointed! tell_checks! step!
 @use "../model" CircuitResult CheckIssue
 @use "../view" part_names
 @use "../inspector" apply_property_edit PropField
@@ -106,7 +106,7 @@ try
       e = K.build_editor(circuit_path)
       @test e.buf.view == :file
       doc = K.node!(K.Document, e, :document)
-      @test K.levels(doc)[4] == "the circuit board for the file"
+      @test K.levels(doc)[end] == "the circuit board for the file"
       @test K.page_covers(e, o) == true
 
       v = K.page_view(e, o)
@@ -139,6 +139,8 @@ try
       @test e.buf.view == :text
       @test !K.page_edited(e, o)
       @test occursin("width = 44,", read(circuit_path, String))
+      # The change in the board is a step that ⌘Z takes back in the text
+      @test length(e.buf.undo) == 1 && any(l -> occursin("width = 36,", l), e.buf.undo[1][1])
 
       # Edit in :text -> step back up :text -> :file reloads & recompiles
       idx = findfirst(l -> occursin("width = 44,", l), e.buf.lines)
@@ -153,6 +155,21 @@ try
                           on_tick=() -> K.EACH_FRAME[:tscircuit](e))
       @test reloaded
       @test v.result.board.width ≈ 48.0 atol=0.1
+      # The board has the steps that the text had: Undo takes back the changes, and Redo makes them again
+      @test length(v.undo) == 1 && occursin("width = 36,", v.undo[1]) && occursin("width = 48,", v.kept) && !K.page_edited(e, o)
+      step!(v, nothing, :undo)
+      @test occursin("width = 36,", v.source) && isempty(v.undo) && K.page_edited(e, o)
+      step!(v, nothing, :redo)
+      @test occursin("width = 48,", v.source) && isempty(v.redo) && !K.page_edited(e, o)
+      # A change to the file while the page shows its bytes is one more step
+      K.file_level!(e, :hex)
+      write(circuit_path, replace(read(circuit_path, String), "width = 48," => "width = 50,"))
+      K.file_level!(e, :file)
+      @test length(v.undo) == 2 && occursin("width = 48,", v.undo[2]) && occursin("width = 50,", v.source)
+      step!(v, nothing, :undo)
+      @test occursin("width = 48,", v.source)
+      K.file_level!(e, :text); K.file_level!(e, :file)
+      @test occursin("width = 48,", read(circuit_path, String)) && length(v.undo) == 1 && length(v.redo) == 1
 
       # Lazy 3D GLB on switching to :view3d
       @test v.glb_bytes === nothing
