@@ -12,7 +12,7 @@
 @use "../model" CircuitResult CheckIssue
 @use "../view" part_names
 @use "../inspector" apply_property_edit PropField
-@use "../panels" MenuItem
+@use "../panels" Menu MenuItem
 @use "../source_edit" format_num
 @use "github.com/jkroso/MiniFB.jl" Keys
 @use "/Users/jake/Desktop/JuliaLang/Ladder/test/drive" drive
@@ -635,8 +635,9 @@ target_ma = 10mA
       @test K.hittest(w) === layer
       D.click(layer)
       menus = collect(K.popups(w))
-      @test length(menus) == 1
-      rows = [r.from for r in only(menus).content.children if r.from isa MenuItem]
+      @test length(menus) == 1 && only(menus).content isa Menu
+      # The popup holds the menu, which keeps its items in `rows`
+      rows = only(menus).content.rows
       @test [r.words for r in rows] == ["Top", "Bottom"]
       D.click(rows[2])
       @test isempty(K.popups(w))
