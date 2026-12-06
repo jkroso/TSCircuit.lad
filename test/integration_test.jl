@@ -348,13 +348,15 @@ try
     @test length(v.result.components) == 2 + 2 * leds_n  # J1 + C1 + leds*(R+D)
     @test count(d -> d.severity === :error, v.result.diagnostics) == 0
 
-    # The Bill of Materials filter shows the board's parts, one row for each kind
+    # The Bill of Materials filter shows the board's parts, one row for each kind. It shows the columns that its
+    # `show:` line names, which leave out the board table's Footprint.
     filter_i = findfirst(l -> strip(l) == "```filter", e.buf.lines)
     @test filter_i !== nothing
     filter_t = findnext(l -> strip(l) == "```", e.buf.lines, filter_i + 1)
+    @test "show: Qty, Parts, Type, Value" in strip.(e.buf.lines[filter_i+1:filter_t-1])
     bom = K.filter_page_table(e, e.buf.lines[filter_i+1:filter_t-1], K.page_tables(e), filter_i)
     @test bom !== nothing
-    @test bom[1] == ["Qty", "Parts", "Type", "Value", "Footprint"]
+    @test bom[1] == ["Qty", "Parts", "Type", "Value"]
     @test [r[2] for r in bom[2:end]] == ["J1", "C1", "R1–R$leds_n", "D1–D$leds_n"]
     @test [r[1] for r in bom[2:end]] == ["1", "1", "$leds_n", "$leds_n"]
 
