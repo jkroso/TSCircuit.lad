@@ -99,8 +99,18 @@ notify_untoast!(key; in_window=nothing) = begin
   nothing
 end
 
-code_input(text::AbstractString; workspace=nothing) =
-  kit_has(:code_field) ? ladder().code_field(String(text); workspace=workspace) : nothing
+"""
+Ladder's field of Julia code holding `text`, or nothing when Ladder has none.
+What ⌘Return makes of its code hangs `below` under its text, over what's
+there, so it takes none of the text's room. A Ladder from before Dec 2026
+puts it after the code.
+"""
+code_input(text::AbstractString; workspace=nothing, below=8px) = begin
+  kit_has(:code_field) || return nothing
+  L = ladder()
+  hang = hasfield(L.CodeField, :below) ? (below=below,) : NamedTuple()
+  L.code_field(String(text); workspace=workspace, hang...)
+end
 input_code(box) = ladder().field_code(box)
 set_input_code!(box, text::AbstractString) = (ladder().set_field_code!(box, String(text)); box)
 

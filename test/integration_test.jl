@@ -567,7 +567,8 @@ target_ma = 10mA
       D.frames()
       @test rotate.value_text == "π/4*rad"
 
-      # ⌘Return shows what the code comes to after it, cut to the room the code leaves on its line
+      # ⌘Return shows what the code comes to under the field, over what's there. It shows all of its line, and the
+      # code keeps the field's width.
       K.RUN_WAIT[] = Inf
       tall = K.rect(rotate.code_box).height
       D.click(rotate.code_box)
@@ -577,10 +578,12 @@ target_ma = 10mA
       D.frames()
       box = parentmodule(typeof(rotate.code_box)).code_outcome!(rotate.code_box)
       @test box !== nothing && startswith(box.brief, "UndefVarError")
-      @test endswith(box.shown, "…")
+      @test box.shown == box.brief && !endswith(box.shown, "…")
       @test K.rect(rotate.code_box).height == tall   # the code is still on one line
-      right(r) = r.left + r.width
-      @test right(K.rect(box)) <= right(K.rect(rotate.code_box)) + 0.5
+      field_r, box_r = K.rect(rotate.code_box), K.rect(box)
+      @test box_r.top >= field_r.top + field_r.height
+      # A box that would go past the window's right edge moves left
+      @test box_r.left + box_r.width <= w.size[1]
       # A degree has the name tscircuit gives it too
       D.key(Keys.a, Keys.cmd)
       D.typed("45deg")
